@@ -92,6 +92,27 @@ class SkillsService extends ChangeNotifier {
       'references/semantics.md',
       'references/web.md',
     ],
+    'wenai': [
+      'SKILL.md',
+      'assets/face-real.jpg',
+      'assets/fetishes.md',
+      'assets/profile.md',
+      'assets/sensitivity.md',
+      'assets/stats.md',
+      'references/comfyui.md',
+      'references/continuity.md',
+      'scripts/render.py',
+      'workflows/nsfw-anime-v1.0.json',
+      'workflows/nsfw-anime-v1.0-raw.json',
+      'workflows/nsfw-anime-v2.0.json',
+      'workflows/nsfw-anime-v2.0-raw.json',
+      'workflows/nsfw-anime-v3.0.json',
+      'workflows/nsfw-anime-v3.0-raw.json',
+      'workflows/nsfw-real-v1.0.json',
+      'workflows/nsfw-real-v1.0-raw.json',
+      'workflows/voice-qwen.json',
+      'workflows/voice-qwen-raw.json',
+    ],
   };
 
   Future<void> _seedBundledSkill(
@@ -144,12 +165,15 @@ class SkillsService extends ChangeNotifier {
         for (final relative in files) {
           final file = File(p.join(staging.path, relative));
           await file.parent.create(recursive: true);
-          await file.writeAsString(
-            relative == 'SKILL.md'
-                ? markdown
-                : await assets.loadString('assets/skills/$id/$relative'),
-            flush: true,
-          );
+          if (relative == 'SKILL.md') {
+            await file.writeAsString(markdown, flush: true);
+          } else {
+            final data = await assets.load('assets/skills/$id/$relative');
+            await file.writeAsBytes(
+              data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+              flush: true,
+            );
+          }
         }
         // Persist ownership before publishing files. If the process exits
         // before DB registration, restart can finish this bundled install

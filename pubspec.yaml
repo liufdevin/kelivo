@@ -245,6 +245,11 @@ flutter:
     - assets/skills/skill-creator/
     - assets/skills/visualize/
     - assets/skills/visualize/references/
+    - assets/skills/wenai/
+    - assets/skills/wenai/assets/
+    - assets/skills/wenai/references/
+    - assets/skills/wenai/scripts/
+    - assets/skills/wenai/workflows/
     - assets/model_catalog/models_dev.json
   #   - images/a_dot_ham.jpeg
 

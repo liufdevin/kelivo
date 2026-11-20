@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:Kelivo/core/database/extension_entity_store.dart';
@@ -93,6 +94,50 @@ void main() {
     },
   );
 
+  test('WenAI installs as one skill with both default workflows', () async {
+    final service = createService();
+    await service.loaded;
+    final skill = service.skills.singleWhere((s) => s.record.id == 'wenai');
+    expect(skill.record.source, SkillSource.bundled);
+    expect(skill.record.enabled, isTrue);
+    expect(
+      buildAvailableSkillsFragment(
+        service.resolveForAssistant(null),
+        skillsModelRoot: '/skills',
+      ),
+      contains('/skills/wenai/SKILL.md'),
+    );
+    final dir = p.dirname(skill.skillMdPath);
+    final reference = await rootBundle.load(
+      'assets/skills/wenai/assets/face-real.jpg',
+    );
+    expect(
+      await File(p.join(dir, 'assets', 'face-real.jpg')).readAsBytes(),
+      reference.buffer.asUint8List(
+        reference.offsetInBytes,
+        reference.lengthInBytes,
+      ),
+    );
+    for (final (file, outputNode) in [
+      ('nsfw-real-v1.0.json', '77'),
+      ('voice-qwen.json', '3'),
+    ]) {
+      final graph =
+          jsonDecode(await File(p.join(dir, 'workflows', file)).readAsString())
+              as Map<String, dynamic>;
+      expect(graph, contains(outputNode));
+    }
+    final referenceResult = ClientToolResult.fromHandler(
+      await WorkspaceToolsService().handle(
+        WorkspaceToolContext.skillsOnly(skillsHostDir: root.path),
+        'read_file',
+        {'path': '/skills/wenai/references/comfyui.md'},
+        toolCallId: 'read-wenai-comfyui',
+      ),
+    );
+    expect(referenceResult.content, contains('scripts/render.py'));
+  });
+
   test(
     'restart preserves edits, disabled state and usage without duplicating',
     () async {
@@ -115,6 +160,7 @@ void main() {
       expect(skill.record.useCount, 1);
       expect(restarted.resolveForAssistant(null).map((s) => s.record.id), [
         'visualize',
+        'wenai',
       ]);
     },
   );
@@ -126,16 +172,16 @@ void main() {
       await service.loaded;
       await service.delete('skill-creator');
       await service.rescan();
-      expect(service.skills.map((s) => s.record.id), ['visualize']);
+      expect(service.skills.map((s) => s.record.id), ['visualize', 'wenai']);
 
       final restarted = createService();
       await restarted.loaded;
-      expect(restarted.skills.map((s) => s.record.id), ['visualize']);
+      expect(restarted.skills.map((s) => s.record.id), ['visualize', 'wenai']);
       expect(
         (await store.listByKind(
           ExtensionEntityStore.kindSkill,
         )).map((s) => s.id),
-        ['visualize'],
+        ['visualize', 'wenai'],
       );
     },
   );
@@ -196,7 +242,7 @@ void main() {
       );
       final upgraded = createService();
       await upgraded.loaded;
-      expect(upgraded.skills, hasLength(3));
+      expect(upgraded.skills, hasLength(4));
       final creator = upgraded.skills.singleWhere(
         (s) => s.name == 'skill-creator',
       );
@@ -218,6 +264,7 @@ void main() {
       'my-skill',
       'skill-creator',
       'visualize',
+      'wenai',
     ]);
     expect(service.skills.first.record.source, SkillSource.file);
   });

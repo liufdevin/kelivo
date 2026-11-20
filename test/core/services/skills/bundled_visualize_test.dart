@@ -65,6 +65,9 @@ void main() {
 
   File file(String path) => File(p.join(root.path, 'visualize', path));
 
+  Future<String> generatedText(String path) async =>
+      (await file(path).readAsString()).replaceAll('\r\n', '\n');
+
   test(
     'bundles exact generated references and reads them through existing skill tools',
     () async {
@@ -73,6 +76,7 @@ void main() {
       expect(skills.skills.map((s) => s.record.id), [
         'skill-creator',
         'visualize',
+        'wenai',
       ]);
       final visualize = skills.skills.singleWhere(
         (s) => s.record.id == 'visualize',
@@ -91,7 +95,7 @@ void main() {
           .toSet();
       expect(actual, assets.keys.toSet());
       for (final entry in assets.entries) {
-        expect(await file(entry.key).readAsString(), entry.value);
+        expect(await generatedText(entry.key), entry.value);
         final result = ClientToolResult.fromHandler(
           await WorkspaceToolsService().handle(
             WorkspaceToolContext.skillsOnly(skillsHostDir: root.path),
@@ -165,7 +169,7 @@ void main() {
     await restarted.delete('visualize');
     final deleted = service();
     await deleted.loaded;
-    expect(deleted.skills.map((s) => s.record.id), ['skill-creator']);
+    expect(deleted.skills.map((s) => s.record.id), ['skill-creator', 'wenai']);
     expect(
       await File(p.join(root.path, '.bundled-visualize')).exists(),
       isTrue,
@@ -264,7 +268,7 @@ void main() {
         await file('references/content.md').readAsString(),
         'Edited reference',
       );
-      expect(await file('SKILL.md').readAsString(), UiGuidance.main);
+      expect(await generatedText('SKILL.md'), UiGuidance.main);
     },
   );
 
@@ -301,7 +305,7 @@ void main() {
     final resumed = service();
     await resumed.loaded;
     for (final entry in assets.entries) {
-      expect(await file(entry.key).readAsString(), entry.value);
+      expect(await generatedText(entry.key), entry.value);
     }
     expect(
       resumed.skills
