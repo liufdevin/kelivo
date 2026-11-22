@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/services/openai_image_service.dart';
@@ -23,6 +24,8 @@ class ImageGenerationPage extends StatefulWidget {
 }
 
 class _ImageGenerationPageState extends State<ImageGenerationPage> {
+  static const String _providerPreferenceKey = 'image_generation_provider_v1';
+  static const String _modelPreferenceKey = 'image_generation_model_v1';
   static const List<String> _sizes = <String>[
     '1024x1024',
     '1024x1536',
@@ -36,13 +39,14 @@ class _ImageGenerationPageState extends State<ImageGenerationPage> {
   ];
   static const List<String> _formats = <String>['png', 'jpeg', 'webp'];
 
-  final TextEditingController _modelCtrl = TextEditingController(
-    text: 'gpt-image-2',
-  );
   final TextEditingController _promptCtrl = TextEditingController();
   final TextEditingController _countCtrl = TextEditingController(text: '1');
 
   String? _providerKey;
+  String? _modelId;
+  String? _savedProviderKey;
+  String? _savedModelId;
+  bool _selectionLoaded = false;
   bool _editMode = false;
   String _size = _sizes.first;
   String _quality = _qualities.first;
@@ -53,11 +57,42 @@ class _ImageGenerationPageState extends State<ImageGenerationPage> {
   List<String> _resultImages = const <String>[];
 
   @override
+  void initState() {
+    super.initState();
+    _restoreSelection();
+  }
+
+  @override
   void dispose() {
-    _modelCtrl.dispose();
     _promptCtrl.dispose();
     _countCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _restoreSelection() async {
+    final preferences = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _savedProviderKey = preferences.getString(_providerPreferenceKey);
+      _savedModelId = preferences.getString(_modelPreferenceKey);
+      _selectionLoaded = true;
+    });
+  }
+
+  Future<void> _persistSelection() async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_providerPreferenceKey, _providerKey ?? '');
+    await preferences.setString(_modelPreferenceKey, _modelId ?? '');
+  }
+
+  List<String> _modelsForProvider(
+    List<MapEntry<String, ProviderConfig>> providers,
+    String? providerKey,
+  ) {
+    for (final entry in providers) {
+      if (entry.key == providerKey) return entry.value.enabledModels.toList();
+    }
+    return const <String>[];
   }
 
   List<MapEntry<String, ProviderConfig>> _openAIProviders(
@@ -94,21 +129,75 @@ class _ImageGenerationPageState extends State<ImageGenerationPage> {
   }
 
   void _ensureProviderSelected(List<MapEntry<String, ProviderConfig>> items) {
+    if (!_selectionLoaded) return;
     if (items.isEmpty) {
       if (_providerKey != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) setState(() => _providerKey = null);
+          if (mounted) {
+            setState(() {
+              _providerKey = null;
+              _modelId = null;
+            });
+          }
         });
       }
       return;
     }
-    if (_providerKey != null && items.any((e) => e.key == _providerKey)) {
+    final selectedProvider = items.any((e) => e.key == _providerKey)
+        ? _providerKey!
+        : items.any((e) => e.key == _savedProviderKey)
+        ? _savedProviderKey!
+        : items.first.key;
+    final models = _modelsForProvider(items, selectedProvider);
+    final selectedModel =
+        models.contains(_modelId) && selectedProvider == _providerKey
+        ? _modelId
+        : models.contains(_savedModelId) &&
+              selectedProvider == _savedProviderKey
+        ? _savedModelId
+        : models.isEmpty
+        ? null
+        : models.first;
+    if (_providerKey == selectedProvider && _modelId == selectedModel) {
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      setState(() => _providerKey = items.first.key);
+      setState(() {
+        _providerKey = selectedProvider;
+        _modelId = selectedModel;
+        _savedProviderKey = selectedProvider;
+        _savedModelId = selectedModel;
+      });
+      _persistSelection();
     });
+  }
+
+  void _selectProvider(
+    String? value,
+    List<MapEntry<String, ProviderConfig>> providers,
+  ) {
+    final models = _modelsForProvider(providers, value);
+    setState(() {
+      _providerKey = value;
+      _modelId = models.contains(_savedModelId) && value == _savedProviderKey
+          ? _savedModelId
+          : models.isEmpty
+          ? null
+          : models.first;
+      _savedProviderKey = _providerKey;
+      _savedModelId = _modelId;
+    });
+    _persistSelection();
+  }
+
+  void _selectModel(String? value) {
+    setState(() {
+      _modelId = value;
+      _savedProviderKey = _providerKey;
+      _savedModelId = value;
+    });
+    _persistSelection();
   }
 
   Future<void> _pickImages() async {
@@ -150,6 +239,14 @@ class _ImageGenerationPageState extends State<ImageGenerationPage> {
       );
       return;
     }
+    if (_modelId == null || _modelId!.isEmpty) {
+      showAppSnackBar(
+        context,
+        message: l10n.imageGenerationModelRequired,
+        type: NotificationType.error,
+      );
+      return;
+    }
     final prompt = _promptCtrl.text.trim();
     if (prompt.isEmpty) {
       showAppSnackBar(
@@ -180,7 +277,7 @@ class _ImageGenerationPageState extends State<ImageGenerationPage> {
               prompt: prompt,
               imagePaths: _inputImages,
               maskPath: _maskImage,
-              model: _modelCtrl.text,
+              model: _modelId ?? '',
               size: _size,
               quality: _quality,
               outputFormat: _format,
@@ -189,7 +286,7 @@ class _ImageGenerationPageState extends State<ImageGenerationPage> {
           : await OpenAIImageService.generate(
               config: config,
               prompt: prompt,
-              model: _modelCtrl.text,
+              model: _modelId ?? '',
               size: _size,
               quality: _quality,
               outputFormat: _format,
@@ -317,17 +414,28 @@ class _ImageGenerationPageState extends State<ImageGenerationPage> {
                     ],
                     onChanged: providers.isEmpty
                         ? null
-                        : (value) => setState(() => _providerKey = value),
+                        : (value) => _selectProvider(value, providers),
                   ),
                   _divider(context),
-                  IosFormTextField(
+                  _dropdownRow(
+                    context: context,
                     label: l10n.imageGenerationModelLabel,
-                    controller: _modelCtrl,
-                    outerPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    cursorToEndOnTap: true,
+                    value: _modelId,
+                    hint: l10n.providerDetailPageNoModelsTitle,
+                    items: [
+                      for (final model in _modelsForProvider(
+                        providers,
+                        _providerKey,
+                      ))
+                        DropdownMenuItem<String>(
+                          value: model,
+                          child: Text(model, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged:
+                        _modelsForProvider(providers, _providerKey).isEmpty
+                        ? null
+                        : _selectModel,
                   ),
                   _divider(context),
                   _dropdownRow(
