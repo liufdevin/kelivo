@@ -27,7 +27,10 @@ Future<SettingsProvider> _createSettings() async {
     localInitial: initial,
   );
   _latestHarness = harness;
-  final settings = SettingsProvider(harness.preferences);
+  final settings = SettingsProvider(
+    harness.preferences,
+    loadLocalProviderConfig: true,
+  );
   await settings.loaded;
   return settings;
 }
@@ -35,7 +38,10 @@ Future<SettingsProvider> _createSettings() async {
 Future<SettingsProvider> _reloadSettings() async {
   final harness = _latestHarness;
   if (harness == null) throw StateError('No settings harness to reload');
-  final settings = SettingsProvider(harness.preferences);
+  final settings = SettingsProvider(
+    harness.preferences,
+    loadLocalProviderConfig: true,
+  );
   await settings.loaded;
   return settings;
 }
