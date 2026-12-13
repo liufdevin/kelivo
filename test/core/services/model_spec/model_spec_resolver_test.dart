@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:Kelivo/core/models/model_spec.dart';
+import 'package:Kelivo/core/models/context_price_tier.dart';
 import 'package:Kelivo/core/models/provider_oauth.dart';
 import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/services/api/reasoning/reasoning_dialects.dart';
@@ -43,6 +44,124 @@ void main() {
   });
 
   group('ModelSpecResolver', () {
+    test(
+      'Kimi per-model protocol and alias use the same window route as dispatch',
+      () {
+        final raw = ProviderConfig(
+          id: 'k',
+          name: 'Kimi',
+          apiKey: '',
+          baseUrl: 'https://gateway.test',
+          enabled: true,
+          providerType: ProviderKind.openai,
+          oauthProvider: OAuthProvider.kimi,
+          modelOverrides: const {
+            'alias': {
+              'oauthProtocol': 'anthropic',
+              'apiModelId': 'kimi-for-coding',
+            },
+          },
+        );
+        final route = raw.contextWindowRoute('alias');
+        expect(
+          raw.forModelProtocol('alias').contextWindowRoute('alias'),
+          route,
+        );
+        final learned = raw.copyWith(learnedContextWindows: {route: 8192});
+        expect(resolver.spec(learned, 'alias').contextWindow, 8192);
+      },
+    );
+    test(
+      'per-route verified window precedes fallback and follows manual overrides',
+      () {
+        final base = ProviderConfig(
+          id: 'gateway',
+          name: 'Example',
+          baseUrl: 'https://gateway.test/v1',
+          enabled: true,
+          apiKey: 'test',
+          models: const ['private-model'],
+          defaultContextWindow: 200000,
+        );
+        expect(resolver.spec(base, 'private-model').contextWindow, 200000);
+        final learned = base.copyWith(
+          learnedContextWindows: {
+            base.contextWindowRoute('private-model'): 131072,
+          },
+        );
+        expect(
+          resolver
+              .spec(ProviderConfig.fromJson(learned.toJson()), 'private-model')
+              .contextWindow,
+          131072,
+        );
+        expect(
+          resolver
+              .spec(
+                learned.copyWith(
+                  modelOverrides: {
+                    'private-model': {'contextWindow': 90000},
+                  },
+                ),
+                'private-model',
+              )
+              .contextWindow,
+          90000,
+        );
+        expect(
+          resolver
+              .spec(
+                learned.copyWith(baseUrl: 'https://other.test'),
+                'private-model',
+              )
+              .contextWindow,
+          200000,
+        );
+      },
+    );
+    test(
+      'decision-only models and models with a chat endpoint stay distinct',
+      () async {
+        final cfg = _cfg(
+          id: 'relay',
+          kind: ProviderKind.openai,
+          baseUrl: 'https://tokendance.space/gateway/v1',
+        );
+        await (await resolver.startModelListRefresh(cfg))(const [
+          (
+            id: 'bocha-jev-v1',
+            json: {
+              'supported_protocols': ['typesafe:systemone'],
+            },
+          ),
+          (
+            id: 'hybrid',
+            json: {
+              'supported_protocols': ['typesafe:systemone', 'openai:responses'],
+            },
+          ),
+          (
+            id: 'typesafe/jev-router',
+            json: {
+              'output_modalities': ['text'],
+            },
+          ),
+        ]);
+        final decision = resolver.spec(cfg, 'bocha-jev-v1');
+        expect(decision.type, ModelType.decision);
+        expect(decision.output, isEmpty);
+        expect(decision.abilities, isEmpty);
+        expect(resolver.spec(cfg, 'hybrid').type, ModelType.chat);
+        expect(resolver.spec(cfg, 'typesafe/jev-router').type, ModelType.chat);
+        final edited = cfg.copyWith(
+          modelOverrides: {
+            'bocha-jev-v1': {'type': 'chat'},
+          },
+        );
+        expect(resolver.spec(edited, 'bocha-jev-v1').type, ModelType.chat);
+      },
+    );
+
     test('a model no provider catalog prices takes its list price', () {
       CatalogModel priced(String id, double input, {String? canonical}) =>
           CatalogModel(
@@ -52,6 +171,13 @@ void main() {
             costInput: input,
             costOutput: input * 4,
             costCacheRead: input / 10,
+            costTiers: [
+              ContextPriceTier(
+                threshold: 100000,
+                input: input * 2,
+                output: input * 8,
+              ),
+            ],
           );
       catalog.debugSetData(
         ModelCatalogData(
@@ -96,6 +222,12 @@ void main() {
         expect(resolved.spec.pricing?.input, 0.15, reason: baseUrl);
         expect(resolved.spec.pricing?.output, 0.6, reason: baseUrl);
         expect(resolved.spec.pricing?.cacheRead, 0.015, reason: baseUrl);
+        expect(
+          resolved.spec.pricing!.tiers.single.threshold,
+          100000,
+          reason: baseUrl,
+        );
+        expect(resolved.spec.pricing!.tiers.single.input, 0.3, reason: baseUrl);
         expect(resolved.sources[ModelSpecField.pricing], SpecSource.catalog);
       }
 

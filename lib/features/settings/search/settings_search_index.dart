@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../../core/services/subagent/delegation.dart';
 import '../../../desktop/desktop_window_controller.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../l10n/app_localizations_en.dart';
@@ -18,6 +19,7 @@ enum SettingsSearchDestination {
   behavior,
   image,
   messageStyle,
+  modelSelector,
   autoRetry,
   haptics,
   background,
@@ -25,6 +27,7 @@ enum SettingsSearchDestination {
   assistant,
   providers,
   defaultModel,
+  compression,
   search,
   tts,
   mcp,
@@ -61,6 +64,8 @@ extension SettingsSearchDestinationDetails on SettingsSearchDestination {
       l.displaySettingsPageBehaviorStartupTitle,
     SettingsSearchDestination.image => l.imageSettingsPageTitle,
     SettingsSearchDestination.messageStyle => l.messageStyleSettingsPageTitle,
+    SettingsSearchDestination.modelSelector =>
+      l.displaySettingsPageModelSelectorTitle,
     SettingsSearchDestination.autoRetry => l.settingsPageAutoRetry,
     SettingsSearchDestination.haptics =>
       l.displaySettingsPageHapticsSettingsTitle,
@@ -69,6 +74,7 @@ extension SettingsSearchDestinationDetails on SettingsSearchDestination {
     SettingsSearchDestination.assistant => l.settingsPageAssistant,
     SettingsSearchDestination.providers => l.settingsPageProviders,
     SettingsSearchDestination.defaultModel => l.settingsPageDefaultModel,
+    SettingsSearchDestination.compression => l.compressionSettingsTitle,
     SettingsSearchDestination.search => l.settingsPageSearch,
     SettingsSearchDestination.tts => l.settingsPageTts,
     SettingsSearchDestination.mcp => l.settingsPageMcp,
@@ -102,6 +108,7 @@ extension SettingsSearchDestinationDetails on SettingsSearchDestination {
     SettingsSearchDestination.behavior => LucideIcons.settings2,
     SettingsSearchDestination.image => LucideIcons.image,
     SettingsSearchDestination.messageStyle => LucideIcons.messageSquare,
+    SettingsSearchDestination.modelSelector => LucideIcons.slidersHorizontal,
     SettingsSearchDestination.autoRetry => LucideIcons.refreshCw,
     SettingsSearchDestination.haptics => LucideIcons.vibrate,
     SettingsSearchDestination.background => LucideIcons.activity,
@@ -109,6 +116,7 @@ extension SettingsSearchDestinationDetails on SettingsSearchDestination {
     SettingsSearchDestination.assistant => LucideIcons.bot,
     SettingsSearchDestination.providers => LucideIcons.boxes,
     SettingsSearchDestination.defaultModel => LucideIcons.heart,
+    SettingsSearchDestination.compression => LucideIcons.package2,
     SettingsSearchDestination.search => LucideIcons.globe,
     SettingsSearchDestination.tts => LucideIcons.volume2,
     SettingsSearchDestination.mcp => LucideIcons.terminal,
@@ -139,6 +147,7 @@ extension SettingsSearchDestinationDetails on SettingsSearchDestination {
     SettingsSearchDestination.behavior ||
     SettingsSearchDestination.image ||
     SettingsSearchDestination.messageStyle ||
+    SettingsSearchDestination.modelSelector ||
     SettingsSearchDestination.autoRetry ||
     SettingsSearchDestination.haptics ||
     SettingsSearchDestination.background => true,
@@ -231,6 +240,10 @@ class SettingsSearchIndex {
           l.displaySettingsPageThemeSettingsTitle,
         if (!desktop && destination == SettingsSearchDestination.tokenUsage)
           l.displaySettingsPageChatItemDisplayTitle,
+        if (destination == SettingsSearchDestination.compression) ...[
+          l.settingsPageDefaultModel,
+          l.defaultModelPageCompressModelTitle,
+        ],
         if (!page) destination.title(l),
       ];
       items.add(
@@ -327,6 +340,27 @@ class SettingsSearchIndex {
     );
     if (!desktop) {
       add(
+        'modelSelector',
+        SettingsSearchDestination.modelSelector,
+        (l) => l.displaySettingsPageModelSelectorTitle,
+        page: true,
+      );
+      add(
+        'modelSelectorTwoLine',
+        SettingsSearchDestination.modelSelector,
+        (l) => l.displaySettingsPageModelSelectorTwoLineTitle,
+      );
+      add(
+        'modelSelectorRightRail',
+        SettingsSearchDestination.modelSelector,
+        (l) => l.displaySettingsPageModelSelectorRightRailTitle,
+      );
+      add(
+        'modelSelectorAutoExpand',
+        SettingsSearchDestination.modelSelector,
+        (l) => l.displaySettingsPageModelSelectorAutoExpandTitle,
+      );
+      add(
         'haptics',
         SettingsSearchDestination.haptics,
         (l) => l.displaySettingsPageHapticsSettingsTitle,
@@ -367,6 +401,13 @@ class SettingsSearchIndex {
       page: true,
       keywords:
           'default model title summary translate ocr compression suggestion 默认 預設 模型 标题 標題 总结 總結 翻译 翻譯 识图 識圖 压缩 壓縮 建议 建議',
+    );
+    add(
+      'compression',
+      SettingsSearchDestination.compression,
+      (l) => l.compressionSettingsTitle,
+      page: true,
+      keywords: 'automatic compression auto compact 自动压缩 自動壓縮',
     );
     add(
       'search',
@@ -500,6 +541,13 @@ class SettingsSearchIndex {
       (l) => l.toolSchemaSettingsPageTitle,
       page: true,
       keywords: 'tool schema json 工具 参数 參數 定义 定義',
+    );
+    add(
+      Delegation.name,
+      SettingsSearchDestination.toolSchemas,
+      (l) => '${l.subagentDelegation} · ${Delegation.name}',
+      keywords: 'subagent sub-agent 子代理 子任务 子任務',
+      targetLabel: desktop ? l.subagentDelegation : Delegation.name,
     );
     if (!desktop && logsEnabled) {
       add(
@@ -648,6 +696,18 @@ class SettingsSearchIndex {
       targetLabel: desktop ? l.displaySettingsPageShowTokenStatsTitle : null,
       keywords:
           'token usage footer position cache speed cost requests 页脚 位置 缓存 速度 费用 请求次数',
+    );
+    add(
+      'tokenUsageEnglishFooter',
+      SettingsSearchDestination.tokenUsage,
+      (l) => l.tokenUsageEnglishFooter,
+      keywords: 'token usage footer language 页脚 語言 语言 英语 英語',
+    );
+    add(
+      'tokenUsageShowConversationCost',
+      SettingsSearchDestination.tokenUsage,
+      (l) => l.tokenUsageShowConversationCost,
+      keywords: 'topic conversation total cost 话题 累计 费用',
     );
     add(
       'displaySettingsPageShowTotalTokensTitle',
@@ -976,6 +1036,14 @@ class SettingsSearchIndex {
         SettingsSearchDestination.display,
         (l) => l.desktopShowWindowPinButton,
         keywords: 'always on top pin 置顶 置頂 图钉 圖釘',
+      );
+    }
+    if (!kIsWeb && platform == TargetPlatform.macOS) {
+      add(
+        'macosDockIconFollowsAppearance',
+        SettingsSearchDestination.display,
+        (l) => l.macosDockIconFollowsAppearance,
+        keywords: 'dock icon dark light 程序坞 程式塢 深色 浅色 淺色',
       );
     }
     if (!kIsWeb && platform == TargetPlatform.linux) {

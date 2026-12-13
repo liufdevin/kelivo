@@ -9,8 +9,15 @@ import 'package:uuid/uuid.dart';
 
 import '../../database/app_database.dart';
 import '../../database/chat_database_repository.dart'
-    show assetLocalPaths, ChatStorageMetaKeys;
+    show
+        assetLocalPaths,
+        attachmentReferencePayloadSql,
+        ChatStorageMetaKeys,
+        sharedFileSessionsSql,
+        decodeSharedFileSessions;
 import '../backup/backup_file_digest.dart';
+import '../api/providers/openai/responses_image_payload.dart'
+    show detachResponsesImages;
 import '../workspace/workspace_file_coordinator.dart';
 import '../workspace/workspace_session_sync.dart'
     show deleteSessionAttachmentCopies;
@@ -27,6 +34,7 @@ import '../../../shared/markdown/markdown_image_sources.dart';
 import '../../../shared/markdown/tool_result_images.dart';
 import '../../../utils/app_directories.dart';
 import '../../../utils/kelivo_file_uri.dart';
+import '../../../utils/markdown_media_sanitizer.dart';
 import '../../../utils/mcp_structured_image.dart';
 import '../../../utils/sandbox_path_resolver.dart';
 
@@ -37,10 +45,10 @@ enum StorageImageKind {
   tool,
   avatar;
 
-  // Chat providers use a microsecond timestamp, Markdown uses a UUIDv5, and
+  // Generated images use a content hash, older files use timestamps or UUIDv5, and
   // older chat uploads used a millisecond timestamp followed by an index.
   static final _chatFileName = RegExp(
-    r'^img_(?:[0-9]{16}|[0-9]{13}_[0-9]+|[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.[^.]+$',
+    r'^img_(?:[0-9a-f]{64}|[0-9]{16}|[0-9]{13}_[0-9]+|[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.[^.]+$',
   );
 
   // Writer-assigned locations are available as soon as the directory is listed.
@@ -148,7 +156,12 @@ class StorageAttachmentUsage {
     for (final entry in references.entries) {
       for (final conversation in entry.value.entries) {
         for (final path in _paths(
-          resolveStorageSessionReference(entry.key, conversation.key, _root),
+          resolveStorageSessionReference(
+            entry.key,
+            conversation.key,
+            _root,
+            fileSessions: _references.fileSessions,
+          ),
           _root,
         )) {
           _conversations.putIfAbsent(path, () => {})[conversation.key] =
@@ -305,20 +318,30 @@ class StorageAttachmentUsage {
   }) async {
     final sessions =
         sessionsDirectory ?? await AppDirectories.getSessionsDirectory();
+    if (!includeOrphans) {
+      // An empty observation can complete without a worker or a lock. An
+      // overlapping tool may still create a session, so honor existing
+      // waiters and always recheck under the directory lock before deleting.
+      if (!WorkspaceFileCoordinator.hasPendingOperations &&
+          ((sessionsDirectory != null && !await sessions.exists()) ||
+              await sessions.list(followLinks: false).isEmpty) &&
+          !WorkspaceFileCoordinator.hasPendingOperations) {
+        return (bytes: 0, files: 0, directories: 0);
+      }
+      return WorkspaceFileCoordinator.run(
+        sessions.path,
+        () => Isolate.run(() => _pruneEmptySessions(sessions)),
+      );
+    }
     final root = (await AppDirectories.getContentDirectory()).path;
     final databasePath = p.join(
       (await AppDirectories.getAppDataDirectory()).path,
       AppDatabase.databaseFileName,
     );
-    final transient = includeOrphans
-        ? AttachmentFileLock.captureTransient()
-        : null;
+    final transient = AttachmentFileLock.captureTransient();
     return WorkspaceFileCoordinator.run(
       sessions.path,
       () => Isolate.run(() {
-        // Empty roots contain no user data. Avoid a database writer lock (and
-        // a full reference scan) for the routine post-deletion pruning pass.
-        if (!includeOrphans) return _pruneEmptySessions(sessions);
         if (!sessions.existsSync() ||
             sessions.listSync(followLinks: false).isEmpty) {
           return (bytes: 0, files: 0, directories: 0);
@@ -336,7 +359,7 @@ class StorageAttachmentUsage {
                 : _readReferences(database, true, root),
           );
           usage.includeConversations(
-            transient!.resolve(),
+            transient.resolve(),
             generationActive: transient.generationActive,
           );
           usage._protected.addAll(usage._resolveSet(protectedPaths));
@@ -372,9 +395,8 @@ class StorageAttachmentUsage {
             );
             if (!empty && usage.hasReferencesWithin(session.path)) continue;
             if (!empty &&
-                !(includeOrphans &&
-                    !usage._references.hasActiveGenerations &&
-                    !ids.contains(p.basename(session.path)))) {
+                (usage._references.hasActiveGenerations ||
+                    ids.contains(p.basename(session.path)))) {
               continue;
             }
             final size = content.fold<int>(
@@ -442,6 +464,7 @@ class StorageAttachmentUsage {
 }
 
 class _AttachmentReferences {
+  final fileSessions = <String, String>{};
   bool hasActiveGenerations = false;
   final appearance = <String>{};
   final tools = <String>{};
@@ -454,8 +477,9 @@ class _AttachmentReferences {
 String resolveStorageSessionReference(
   String uri,
   String conversationId,
-  String root,
-) {
+  String root, {
+  Map<String, String> fileSessions = const {},
+}) {
   final link = KelivoLink.tryParse(uri);
   if (link != null) {
     final folder = switch (link.kind) {
@@ -466,10 +490,11 @@ String resolveStorageSessionReference(
       _ => null,
     };
     if (folder != null) {
+      final owner = link.conversationId ?? conversationId;
       return p.join(
         root,
         'sessions',
-        link.conversationId ?? conversationId,
+        fileSessions[owner] ?? owner,
         folder,
         link.relativePath,
       );
@@ -480,7 +505,7 @@ String resolveStorageSessionReference(
     return p.join(
       root,
       'sessions',
-      conversationId,
+      fileSessions[conversationId] ?? conversationId,
       p.posix.relative(uri, from: '/chat'),
     );
   }
@@ -693,6 +718,13 @@ _AttachmentReferences _readReferences(
   }
 
   if (includeMessages) {
+    result.fileSessions.addAll(
+      decodeSharedFileSessions(
+        database
+            .select(sharedFileSessionsSql)
+            .map((row) => (row['id'] as String, row['parent'])),
+      ),
+    );
     if (!kindsOnly) {
       result.hasActiveGenerations = database
           .select('SELECT 1 FROM message_rows WHERE is_streaming = 1 LIMIT 1')
@@ -705,8 +737,8 @@ _AttachmentReferences _readReferences(
     // Read every version and fork one row at a time. Tool payloads can be large.
     final parts = database.prepare(
       kindsOnly
-          ? 'SELECT p.kind, p.payload, p.conversation_id FROM message_part_rows p WHERE $_storageAttachmentParts'
-          : 'SELECT p.kind, p.payload, m.conversation_id, c.title '
+          ? 'SELECT p.kind, $attachmentReferencePayloadSql AS payload, p.conversation_id FROM message_part_rows p WHERE $_storageAttachmentParts'
+          : 'SELECT p.kind, $attachmentReferencePayloadSql AS payload, m.conversation_id, c.title '
                 'FROM message_part_rows p JOIN message_rows m ON m.id = p.revision_id '
                 'JOIN conversation_rows c ON c.id = m.conversation_id '
                 'WHERE $_storageAttachmentParts',
@@ -729,7 +761,10 @@ _AttachmentReferences _readReferences(
           }
         }
         final uris = row['kind'] == 'text'
-            ? markdownImageSources(raw, includeLinks: true).toSet()
+            ? markdownImageSources(
+                MarkdownMediaSanitizer.withoutImageBytes(raw),
+                includeLinks: true,
+              ).where((uri) => !uri.startsWith('data:')).toSet()
             : row['kind'] == 'tool_call'
             ? storageToolAttachmentUris(
                 payload,
@@ -737,22 +772,44 @@ _AttachmentReferences _readReferences(
                 row['conversation_id'] as String,
               ).toSet()
             : _uris(payload).toSet();
-        (row['kind'] == 'tool_call' ? result.tools : result.chat).addAll(uris);
-        if (kindsOnly) continue;
+        final id = row['conversation_id'] as String;
+        final byKind = row['kind'] == 'tool_call' ? result.tools : result.chat;
         for (final uri in uris) {
-          associate(
-            resolveStorageSessionReference(
-              uri,
-              row['conversation_id'] as String,
-              root,
-            ),
-            row['conversation_id'] as String,
-            row['title'] as String,
+          final path = resolveStorageSessionReference(
+            uri,
+            id,
+            root,
+            fileSessions: result.fileSessions,
           );
+          byKind.add(path);
+          if (!kindsOnly) associate(path, id, row['title'] as String);
         }
       }
     } finally {
       parts.close();
+    }
+    // A native Responses result may carry alternate image fields that aren't
+    // shown as message attachments. Only pull the small list of owned files.
+    for (final row in database.select(r'''
+      SELECT c.id, c.title, f.value AS uri FROM provider_artifact_rows a
+      JOIN conversation_rows c ON c.id = a.conversation_id
+      JOIN json_each(CASE WHEN instr(a.payload, '"imageFiles":') > 0
+        AND json_valid(a.payload) THEN a.payload ELSE '{}' END, '$.imageFiles') f
+      WHERE a.kind='responses_turn' AND f.type='text'
+    ''')) {
+      final uri = row['uri'] as String;
+      final parts = KelivoFileUri.decodeToSegments(uri);
+      if (parts == null ||
+          parts.length != 2 ||
+          parts.first != 'images' ||
+          StorageImageKind.fromLocation('images', parts.last) !=
+              StorageImageKind.chat) {
+        continue;
+      }
+      result.chat.add(uri);
+      if (!kindsOnly) {
+        associate(uri, row['id'] as String, row['title'] as String);
+      }
     }
     if (kindsOnly) return result;
     for (final row in database.select(

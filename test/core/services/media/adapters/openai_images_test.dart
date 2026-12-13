@@ -7,11 +7,13 @@ import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/services/media/adapters/openai_images.dart';
 import 'package:Kelivo/core/services/media/media_adapter.dart';
 import 'package:Kelivo/core/services/media/media_adapter_resolver.dart';
+import 'package:Kelivo/core/services/media/media_model_overrides.dart';
 import 'package:Kelivo/core/services/media/media_request.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as image;
 
 const _model = 'gpt-image-2';
 const _adapter = OpenAiImagesAdapter();
@@ -96,6 +98,92 @@ void main() {
   );
 
   test(
+    'custom OpenAI Images endpoints send every selectable aspect ratio',
+    () async {
+      const model = 'comfyui-local';
+      late Map<String, dynamic> body;
+      final client = MockClient((req) async {
+        expect(req.url.path, '/v1/images/generations');
+        body = jsonDecode(req.body) as Map<String, dynamic>;
+        return http.Response('{"data":[{"b64_json":"AQID"}]}', 200);
+      });
+      final context = _context('https://images.example.test/v1', client);
+      final caps = _adapter.capabilities(context.provider, model);
+      const sizes = {
+        'auto': null,
+        '1:1': '1024x1024',
+        '3:2': '1536x1024',
+        '2:3': '1024x1536',
+        '16:9': '1536x864',
+        '9:16': '864x1536',
+        '4:3': '1280x960',
+        '3:4': '960x1280',
+        '21:9': '1568x672',
+      };
+      expect(caps.aspectRatios, unorderedEquals(sizes.keys));
+      expect(caps.sizesForRatio('16:9'), ['custom']);
+      expect(caps.sizesForRatio('3:2'), ['1536x1024', 'custom']);
+      expect(caps.sizesForRatio('16:9', selectedSize: '1024x1024'), ['custom']);
+      for (final ratio in caps.aspectRatios) {
+        await _adapter
+            .generate(
+              context,
+              MediaRequest(
+                modelId: model,
+                mode: MediaMode.image,
+                prompt: _image.prompt,
+                aspectRatio: ratio,
+              ),
+            )
+            .drain<void>();
+        if (ratio == 'auto') {
+          expect(body.containsKey('size'), isFalse);
+        } else {
+          expect(body['size'], sizes[ratio], reason: ratio);
+        }
+      }
+      const saved = MediaModelOverrides(sizes: ['1024x1024', 'custom']);
+      for (final (provider, id) in [
+        (ProviderConfig.defaultsFor('OpenAI'), model),
+        (
+          context.provider.copyWith(oauthProvider: OAuthProvider.chatgpt),
+          model,
+        ),
+        (context.provider, 'dall-e-2'),
+        (context.provider, 'dall-e-3'),
+      ]) {
+        final limited = saved.apply(
+          _adapter.capabilities(provider, id),
+          video: false,
+        );
+        expect(limited.sizes, isNot(contains('custom')), reason: id);
+        expect(limited.aspectRatios, isNot(contains('16:9')), reason: id);
+      }
+    },
+  );
+
+  test(
+    'custom endpoints validate pixel syntax and leave limits to the server',
+    () {
+      String? parse(String value) =>
+          OpenAiImagesAdapter.customDimensions(value, flexible: true);
+      expect(parse(' 1152 × 1536 '), '1152x1536');
+      expect(parse('10000X800'), '10000x800');
+      for (final invalid in [
+        '0x512',
+        '5x0',
+        '-1x512',
+        '1.2x3',
+        '512',
+        '2K',
+        '1x2x3',
+      ]) {
+        expect(parse(invalid), isNull, reason: invalid);
+      }
+    },
+  );
+
+  test(
     'OpenAI Images sends concrete dimensions for the selected preset and ratio',
     () async {
       final sizes = <String?>[];
@@ -160,6 +248,177 @@ void main() {
           ),
         ),
       );
+    },
+  );
+
+  test(
+    'new output options follow the upstream model and the effective format',
+    () async {
+      final provider = ProviderConfig.defaultsFor('OpenAI');
+      final newer = _adapter.capabilities(provider, 'gpt-image-2.6-sunburst');
+      final older = _adapter.capabilities(provider, 'gpt-image-2.5-flare');
+      expect(newer.formats, containsAll(['gif', 'svg']));
+      expect(older.formats, isNot(contains('gif')));
+      expect(older.qualities, containsAll(['max', 'xhigh']));
+      expect(
+        older.platformOptions.map((field) => field.key),
+        isNot(contains('complexity')),
+      );
+      expect(
+        newer.formatsFor(editing: true, transparent: false),
+        isNot(contains('svg')),
+      );
+      expect(newer.formatsFor(editing: false, transparent: true), [
+        'png',
+        'webp',
+      ]);
+      expect(OpenAiImagesAdapter.customDimensions(' 1536 × 864 '), '1536x864');
+      expect(OpenAiImagesAdapter.customDimensions('512x512'), isNull);
+      expect(
+        OpenAiImagesAdapter.customDimensions('512x512', gif: true),
+        '512x512',
+      );
+      expect(OpenAiImagesAdapter.customDimensions('4096x4096'), isNull);
+
+      late Map<String, dynamic> body;
+      final client = MockClient((req) async {
+        body = jsonDecode(req.body) as Map<String, dynamic>;
+        return http.Response('{"data":[{"b64_json":"AQID"}]}', 200);
+      });
+      final context = _context('https://api.openai.com/v1', client);
+      Future<String> send(Map<String, dynamic> params) async {
+        final events = await _adapter
+            .generate(
+              context,
+              MediaRequest(
+                modelId: 'gpt-image-2.6-sunburst',
+                prompt: 'Draw',
+                mode: MediaMode.image,
+                aspectRatio: '16:9',
+                parameters: params,
+              ),
+            )
+            .toList();
+        return (events.single as MediaOutput).results.single.mime;
+      }
+
+      expect(
+        await send({
+          'size': '1K',
+          'quality': 'max',
+          'complexity': 'low',
+          'format': 'webp',
+          'moderation': 'low',
+          'output_compression': 0,
+          'frame_count': 8,
+        }),
+        'image/webp',
+      );
+      expect(body, containsPair('size', '1536x864'));
+      expect(body, containsPair('quality', 'max'));
+      expect(body, containsPair('complexity', 'low'));
+      expect(body, containsPair('moderation', 'low'));
+      expect(body, containsPair('output_compression', 0));
+      expect(body.containsKey('frame_count'), isFalse);
+      expect(
+        await send({
+          'format': 'webp',
+          'output_compression': 80,
+          'frame_count': 8,
+          'frame_duration_ms': 120,
+          'extra': {
+            'output_format': 'gif',
+            'stream': true,
+            'partial_images': 3,
+          },
+        }),
+        'image/gif',
+      );
+      expect(body, containsPair('frame_count', 8));
+      expect(body, containsPair('frame_duration_ms', 120));
+      expect(
+        body.keys,
+        isNot(
+          contains(anyOf('stream', 'partial_images', 'output_compression')),
+        ),
+      );
+      expect(
+        await send({
+          'format': 'svg',
+          'extra': {'frame_count': 4},
+        }),
+        'image/svg+xml',
+      );
+      expect(
+        body.keys,
+        isNot(contains(anyOf('frame_count', 'stream', 'partial_images'))),
+      );
+      expect(
+        await send({'format': 'gif', 'background': 'transparent'}),
+        'image/png',
+      );
+      await expectLater(
+        _adapter
+            .generate(
+              context,
+              const MediaRequest(
+                modelId: 'gpt-image-2.6-sunburst',
+                prompt: 'Edit',
+                mode: MediaMode.image,
+                references: [MediaReference('unused')],
+                parameters: {'format': 'svg'},
+              ),
+            )
+            .toList(),
+        throwsA(isA<MediaFailure>()),
+      );
+    },
+  );
+
+  test(
+    'GPT image edits send a still frame for GIF references on both transports',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('kelivo-edit-gif-');
+      addTearDown(() => dir.delete(recursive: true));
+      final animation = image.fill(
+        image.Image(width: 8, height: 8),
+        color: image.ColorRgb8(255, 0, 0),
+      );
+      animation.addFrame(image.Image(width: 8, height: 8));
+      final file = await File(
+        '${dir.path}/animation.gif',
+      ).writeAsBytes(image.encodeGif(animation));
+      for (final host in ['api.openai.com', 'gateway.example']) {
+        final client = MockClient.streaming((req, stream) async {
+          final bytes = await stream.toBytes();
+          if (host == 'api.openai.com') {
+            final body = jsonDecode(utf8.decode(bytes));
+            final uri = UriData.parse(body['images'][0]['image_url'] as String);
+            expect(uri.mimeType, 'image/png');
+            final frame = image.decodePng(uri.contentAsBytes())!;
+            expect((frame.numFrames, frame.getPixel(0, 0).r), (1, 255));
+          } else {
+            final multipart = latin1.decode(bytes);
+            expect(multipart, contains('filename="frame.png"'));
+            expect(
+              multipart.toLowerCase(),
+              contains('content-type: image/png'),
+            );
+          }
+          return http.StreamedResponse(
+            Stream.value(utf8.encode('{"data":[{"b64_json":"AQID"}]}')),
+            200,
+          );
+        });
+        final context = _context('https://$host/v1', client);
+        await _adapter
+            .generate(
+              context,
+              _image.copyWith(references: [MediaReference(file.path)]),
+            )
+            .drain<void>();
+      }
+      expect(image.decodeGif(await file.readAsBytes())!.numFrames, 2);
     },
   );
 

@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.content.Intent
 import com.ryanheise.audioservice.AudioServiceActivity
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -12,7 +13,7 @@ import android.os.StatFs
 import android.provider.OpenableColumns
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
-import com.psyche.kelivo.input.PromptInputPlugin
+import com.psyche.kelivo.input.FlutterEditorInputPlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterSurfaceView
 import io.flutter.embedding.android.FlutterView
@@ -32,9 +33,10 @@ import java.util.Locale
 class MainActivity : AudioServiceActivity() {
     private val kelivo get() = application as KelivoApplication
     private var reusedEngine = false
+    private var resumedSinceStart = false
     private val highRefreshRate by lazy { HighRefreshRateController(window) }
     private var selectionMenu: AndroidSelectionMenu? = null
-    private var promptInput: PromptInputPlugin? = null
+    private var flutterEditorInput: FlutterEditorInputPlugin? = null
 
     override fun provideFlutterEngine(context: android.content.Context): FlutterEngine {
         reusedEngine = kelivo.hasEngine
@@ -49,6 +51,7 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onPostResume() {
         super.onPostResume()
+        resumedSinceStart = true
         // A headless engine may have sent SystemChrome settings before its
         // Activity/PlatformPlugin existed. Apply the window policy on attach.
         applyEdgeToEdgeSystemBars(window)
@@ -61,6 +64,7 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onStop() {
+        resumedSinceStart = false
         selectionMenu?.dismiss()
         highRefreshRate.stop()
         kelivo.backgroundRuntime.setForeground(false)
@@ -70,6 +74,7 @@ class MainActivity : AudioServiceActivity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (selectionMenu?.handleBack() == true) return
+        if (kelivo.safeLaunch.handleBack()) return
         super.onBackPressed()
     }
 
@@ -131,13 +136,19 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        forwardCachedProcessTextLaunch(reusedEngine, savedInstanceState, intent, processTextChannel)
+        forwardCachedProcessTextLaunch(
+            reusedEngine, savedInstanceState, intent, processTextChannel, kelivo.safeLaunch::deferText,
+        )
         (kelivo.engine.plugins.get(FlutterLocalNotificationsPlugin::class.java) as? FlutterLocalNotificationsPlugin)?.let {
             forwardCachedNotificationLaunch(reusedEngine, savedInstanceState, intent, it)
         }
-        kelivo.backgroundRuntime.receiveConversation(intent)
+        kelivo.backgroundRuntime.receiveConversation(intent, kelivo.safeLaunch.recovering)
         receivedShare = savedInstanceState?.getBoolean("kelivo.receivedShare") == true
-        if (!receivedShare) receivedShare = incomingShareHandler?.receive(intent) == true
+        if (!receivedShare) {
+            receivedShare = incomingShareHandler?.receive(
+                intent, fresh = freshCachedLaunch(reusedEngine, savedInstanceState, intent),
+            ) == true
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -152,19 +163,20 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        kelivo.safeLaunch.attach(this)
         // open_filex clears its handler on Activity detach but only registers
         // it on engine creation. Rebind the retained plugin for each new host.
         openFileChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "open_file")
         val openFilePlugin = flutterEngine.plugins.get(OpenFilePlugin::class.java) as? OpenFilePlugin
         openFileChannel.setMethodCallHandler(openFilePlugin)
         kelivo.messageInput.attachActivity(this)
-        promptInput = PromptInputPlugin(this, flutterEngine.dartExecutor.binaryMessenger) {
+        flutterEditorInput = FlutterEditorInputPlugin(this, flutterEngine.dartExecutor.binaryMessenger, kelivo.cursorAnchors) {
             findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)
         }
         selectionMenu = AndroidSelectionMenu(flutterEngine.dartExecutor.binaryMessenger) {
             findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)
         }
-        incomingShareHandler = IncomingShareHandler(this, flutterEngine.dartExecutor.binaryMessenger)
+        incomingShareHandler = IncomingShareHandler(this, flutterEngine.dartExecutor.binaryMessenger, kelivo.safeLaunch)
          OAuthHandler.configure(this, flutterEngine.dartExecutor.binaryMessenger)
          kelivo.backgroundRuntime.attachActivity(this)
          deviceLocalToolsHandler = kelivo.deviceTools.also { it.attachActivity(this) }
@@ -234,10 +246,19 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        kelivo.backgroundRuntime.receiveConversation(intent)
+        kelivo.backgroundRuntime.receiveConversation(intent, kelivo.safeLaunch.recovering)
         setIntent(intent)
-        receivedShare = incomingShareHandler?.receive(intent) == true
+        // An in-place send briefly pauses the activity. A share returning
+        // from another app can arrive after onStart, before the first resume.
+        val liveSend = resumedSinceStart && intent.action == Intent.ACTION_SEND
+        val callerPackage = if (liveSend && Build.VERSION.SDK_INT >= 35) {
+            runCatching { currentCaller.getPackage() }.getOrNull()
+        } else null
+        receivedShare = incomingShareHandler?.receive(
+            intent, liveSend = liveSend, callerPackage = callerPackage,
+        ) == true
         val text = takeProcessText(intent) ?: return
+        if (kelivo.safeLaunch.deferText(text)) return
         val ch = processTextChannel
         if (ch != null) {
             ch.invokeMethod("onProcessText", text)
@@ -250,9 +271,10 @@ class MainActivity : AudioServiceActivity() {
         // The shared engine can move to another Activity before this one is
         // destroyed. Remove these handlers during detach, before its new host
         // registers replacements on the same messenger.
+        kelivo.safeLaunch.detach(this)
         kelivo.messageInput.detachActivity(this)
-        promptInput?.dispose()
-        promptInput = null
+        flutterEditorInput?.dispose()
+        flutterEditorInput = null
         selectionMenu?.dispose()
         selectionMenu = null
         deviceLocalToolsHandler?.detachActivity(this)
@@ -697,6 +719,9 @@ internal fun fileSaveMimeType(fileName: String): String =
         .getMimeTypeFromExtension(File(fileName).extension.lowercase(Locale.ROOT))
         ?: "application/octet-stream"
 
+private fun freshCachedLaunch(reusedEngine: Boolean, state: Bundle?, intent: Intent) =
+    reusedEngine && state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+
 /** Cold launches are read by HomePage; a retained HomePage instead needs an
  * event when Android creates its replacement Activity. Consume the extra so
  * restoring that Activity or querying initial text cannot deliver it twice. */
@@ -705,11 +730,11 @@ internal fun forwardCachedProcessTextLaunch(
     savedState: Bundle?,
     intent: Intent,
     channel: MethodChannel?,
+    defer: (String) -> Boolean = { false },
 ) {
-    if (reusedEngine && savedState == null && channel != null &&
-        intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
-        takeProcessText(intent)?.let { channel.invokeMethod("onProcessText", it) }
-    }
+    if (channel == null || !freshCachedLaunch(reusedEngine, savedState, intent)) return
+    val text = takeProcessText(intent) ?: return
+    if (!defer(text)) channel.invokeMethod("onProcessText", text)
 }
 
 internal fun takeProcessText(intent: Intent?): String? {
@@ -728,8 +753,7 @@ internal fun forwardCachedNotificationLaunch(
     intent: Intent,
     plugin: FlutterLocalNotificationsPlugin,
 ) {
-    if (reusedEngine && savedState == null &&
-        intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+    if (freshCachedLaunch(reusedEngine, savedState, intent)) {
         plugin.onNewIntent(intent)
     }
 }

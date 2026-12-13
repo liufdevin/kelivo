@@ -9,10 +9,12 @@ class ChatInputOverlayLayout extends StatelessWidget {
     this.topBackground,
     this.foreground,
     this.backgroundImageActive = false,
+    this.editingUserMessage = false,
+    this.bottomFadeHeight = 180,
   });
 
   static const double _topOverlayTailHeight = 16;
-  static const double _bottomOverlayFadeHeight = 180;
+  final double bottomFadeHeight;
   // Leaves room for badges riding 12px above the composer's top edge.
   static const double _bottomOverlayTopGap = 12;
 
@@ -22,6 +24,7 @@ class ChatInputOverlayLayout extends StatelessWidget {
   final Widget? topBackground;
   final Widget? foreground;
   final bool backgroundImageActive;
+  final bool editingUserMessage;
 
   @override
   Widget build(BuildContext context) {
@@ -43,7 +46,7 @@ class ChatInputOverlayLayout extends StatelessWidget {
           0.0,
           size.height,
         );
-        final bottomHeight = _bottomOverlayFadeHeight.clamp(0.0, size.height);
+        final bottomHeight = bottomFadeHeight.clamp(0.0, size.height);
 
         return Stack(
           children: [
@@ -99,9 +102,9 @@ class ChatInputOverlayLayout extends StatelessWidget {
                       backgroundSize: backgroundSize,
                       shaderRect: Rect.fromLTWH(
                         0,
-                        bottomHeight - _bottomOverlayFadeHeight,
+                        bottomHeight - bottomFadeHeight,
                         size.width,
-                        _bottomOverlayFadeHeight,
+                        bottomFadeHeight,
                       ),
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
@@ -116,12 +119,12 @@ class ChatInputOverlayLayout extends StatelessWidget {
                       child: topBackground!,
                     )
                   else if (!backgroundImageActive)
-                    const Positioned(
+                    Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      height: _bottomOverlayFadeHeight,
-                      child: _BottomOverlayFade(),
+                      height: bottomFadeHeight,
+                      child: const _BottomOverlayFade(),
                     ),
                   if (foreground != null) Positioned.fill(child: foreground!),
                 ],
@@ -133,7 +136,14 @@ class ChatInputOverlayLayout extends StatelessWidget {
               top: topInset + _bottomOverlayTopGap,
               child: Align(
                 alignment: Alignment.bottomCenter,
-                child: bottomOverlay,
+                // Keep clicks in the composer's padding, including the gap
+                // above the keyboard, from cancelling an in-progress edit.
+                child: Listener(
+                  behavior: editingUserMessage
+                      ? HitTestBehavior.opaque
+                      : HitTestBehavior.deferToChild,
+                  child: bottomOverlay,
+                ),
               ),
             ),
             // SafeArea padding is not hit-testable. Keep gestures starting there

@@ -1,5 +1,6 @@
 import "../../../support/business_test_harness.dart";
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
@@ -11,6 +12,9 @@ import 'package:Kelivo/features/stats/models/stats_models.dart';
 import 'package:Kelivo/features/stats/pages/stats_page.dart';
 import 'package:Kelivo/features/stats/services/stats_aggregation_service.dart';
 import 'package:Kelivo/features/stats/widgets/stats_heatmap.dart';
+import 'package:Kelivo/features/stats/widgets/stats_labels.dart';
+import 'package:Kelivo/features/stats/widgets/stats_requests_view.dart';
+import 'package:Kelivo/features/stats/widgets/stats_segmented.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 
 import '../services/stats_aggregation_service_test.dart' show day;
@@ -33,6 +37,7 @@ StatsSnapshot _snapshot(List<UsageDayTotal> days) {
             cost: row.costMicros,
             input: row.inputTokens,
             output: row.outputTokens,
+            cacheRead: row.cacheReadTokens,
           ),
       ],
       previousCostMicros: null,
@@ -69,6 +74,7 @@ Future<void> _pump(
   StatsSnapshot snapshot,
   Size size, {
   bool showAppBar = true,
+  Locale locale = const Locale('en'),
 }) {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -77,7 +83,7 @@ Future<void> _pump(
     ChangeNotifierProvider(
       create: (_) => SettingsProvider(createBusinessTestPreferences()),
       child: MaterialApp(
-        locale: const Locale('en'),
+        locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: showAppBar
@@ -91,11 +97,135 @@ Future<void> _pump(
 }
 
 void main() {
+  for (final compact in [true, false]) {
+    testWidgets(
+      'request costs show matching tiers in the ${compact ? "compact" : "wide"} list',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(compact ? 360 : 1100, 680);
+        addTearDown(tester.view.reset);
+        final now = DateTime.now();
+        UsageRequestRow request(int input, int cost) => UsageRequestRow(
+          id: input,
+          localDay: usageLocalDay(now),
+          timestamp: now,
+          purpose: UsagePurpose.chat,
+          providerId: 'p',
+          modelId: 'm',
+          conversationTitle: null,
+          inputTokens: input,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          estimated: false,
+          status: UsageStatus.ok,
+          durationMs: null,
+          ttftMs: null,
+          costMicros: cost,
+          currency: 'USD',
+          backfilled: false,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: StatsRequestsView(
+                  range: StatsDateRange.of(StatsDateRangePreset.today, now),
+                  compact: compact,
+                  labels: StatsLabels(
+                    l10n: AppLocalizations.of(context)!,
+                    providerNames: const {},
+                    assistantNames: const {},
+                    modelName: (_, _) => null,
+                  ),
+                  revision: 0,
+                  priceOf: (_, _) =>
+                      const UsagePrice(
+                        input: 1,
+                        output: 5,
+                        cacheRead: .1,
+                        cacheWrite: 1,
+                        currency: 'USD',
+                        tiers: [
+                          (
+                            threshold: 100000,
+                            input: 5,
+                            output: 25,
+                            cacheRead: .5,
+                            cacheWrite: 5,
+                          ),
+                        ],
+                      ),
+                  load: (_, _) async => [
+                    request(100000, 100000),
+                    request(120000, 600000),
+                    request(130000, 130000),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Base'), findsOneWidget);
+        expect(find.text('> 100,000'), findsOneWidget);
+        expect(find.text(r'$0.60'), findsOneWidget);
+        expect(find.text(r'$0.13'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   final rows = [
     day(0, cost: 1500000),
     day(0, model: 'm2', currency: ''),
     day(0, purpose: UsagePurpose.title, input: 20, output: 2, cost: 40000),
   ];
+
+  for (final locale in const [Locale('en'), Locale('zh')]) {
+    testWidgets('phone date ranges are readable and selectable in $locale', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        _snapshot(const []),
+        const Size(360, 800),
+        locale: locale,
+      );
+      await tester.pumpAndSettle();
+
+      final ranges = find.byType(StatsSegmented<StatsDateRangePreset>);
+      final l10n = AppLocalizations.of(tester.element(ranges))!;
+      final today = find.text(l10n.statsPageRangeToday);
+      for (final label in [
+        l10n.statsPageRangeLast30Days,
+        l10n.statsPageRangeThisMonth,
+        l10n.statsPageRangeToday,
+        l10n.statsPageRangeLast7Days,
+        l10n.statsPageRangeAllTime,
+      ]) {
+        final text = find.descendant(of: ranges, matching: find.text(label));
+        expect(text.hitTestable(), findsOneWidget, reason: label);
+        expect(
+          tester.renderObject<RenderParagraph>(text).didExceedMaxLines,
+          isFalse,
+          reason: label,
+        );
+        if (locale.languageCode == 'zh') {
+          expect(tester.getCenter(text).dy, tester.getCenter(today).dy);
+        }
+      }
+
+      await tester.tap(find.text(l10n.statsPageRangeThisMonth));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<StatsSegmented<StatsDateRangePreset>>(ranges).selected,
+        StatsDateRangePreset.thisMonth,
+      );
+    });
+  }
 
   testWidgets('every slice is listed once the legend is expanded', (
     tester,
@@ -146,6 +276,19 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('summary, composition and model show partial cache hits', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      _snapshot([day(0, input: 10000, cacheRead: 9999)]),
+      const Size(1200, 2400),
+    );
+    await tester.pump();
+    expect(find.text('Cache hit >99.9%'), findsNWidgets(2));
+    expect(find.text('>99.9%'), findsOneWidget);
+  });
 
   testWidgets('a narrow pane without an app bar keeps the custom range', (
     tester,

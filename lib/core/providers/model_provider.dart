@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show CancelToken;
 import '../utils/provider_url.dart';
 import '../services/auth/provider_oauth_service.dart';
 import '../services/auth/claude_oauth_request.dart';
@@ -32,14 +33,48 @@ import '../services/model_spec/ollama_model_service.dart';
 import '../services/model_catalog/model_catalog_service.dart';
 
 abstract class BaseProvider {
-  Future<List<ModelSpec>> listModels(ProviderConfig cfg);
+  Future<List<ModelSpec>> listModels(
+    ProviderConfig cfg, {
+    CancelToken? cancelToken,
+  });
 }
 
 class _Http {
+  static String modelsUrl(ProviderConfig cfg) =>
+      "${cfg.baseUrl.replaceFirst(RegExp(r'/+$'), '')}/models";
+
+  static HttpException listFailure(int status, String? reason, Uri uri) {
+    final detail = reason == null || reason.isEmpty ? '' : ' $reason';
+    return HttpException('HTTP $status$detail · GET ${uri.origin}${uri.path}');
+  }
+
   static Iterable<ModelListRow> modelRows(List data) sync* {
     for (final row in data.whereType<Map>()) {
       if (row['id'] case final String id) yield (id: id, json: row);
     }
+  }
+
+  static Iterable<ModelListRow> compatibleModelRows(Object? body, String host) {
+    if (body case {'data': final List data}) return modelRows(data);
+    if (body case {'models': final List models}) {
+      // System One catalogs use the model name as the request ID.
+      final decisionApi = host == 'api.typesafe.ai' || host == 'system-one.dev';
+      return [
+        for (final row in models.whereType<Map>())
+          if ((row['id'] ?? row['name']) case final String id
+              when id.trim().isNotEmpty)
+            (
+              id: id,
+              json: {
+                ...row,
+                if (decisionApi) 'type': 'decision',
+                if (row['displayName'] case final String label)
+                  'display_name': label,
+              },
+            ),
+      ];
+    }
+    throw const FormatException('Expected a model list in data or models.');
   }
 
   static Map<String, String> modelListHeaders(
@@ -64,11 +99,15 @@ class OpenAIProvider extends BaseProvider {
   final ModelSpecResolver _resolver;
 
   @override
-  Future<List<ModelSpec>> listModels(ProviderConfig cfg) async {
+  Future<List<ModelSpec>> listModels(
+    ProviderConfig cfg, {
+    CancelToken? cancelToken,
+  }) async {
     if (cfg.isFal) {
       final client = providerHttpClient(
         cfg,
         logMode: HttpLogMode.media,
+        cancelToken: cancelToken,
         timeout: const Duration(seconds: 15),
       );
       try {
@@ -86,10 +125,9 @@ class OpenAIProvider extends BaseProvider {
       ];
     }
     final key = ProviderManager._effectiveApiKey(cfg);
-    final base = _trimTrailingSlash(cfg.baseUrl);
-    final client = providerHttpClient(cfg);
+    final client = providerHttpClient(cfg, cancelToken: cancelToken);
     try {
-      final uri = Uri.parse('$base/models');
+      final uri = Uri.parse(_Http.modelsUrl(cfg));
       final headers = <String, String>{};
       if (key.isNotEmpty) headers['Authorization'] = 'Bearer $key';
       final mergedHeaders = _Http.modelListHeaders(cfg, headers);
@@ -98,19 +136,29 @@ class OpenAIProvider extends BaseProvider {
         await replaceMetadata(const []);
         return [for (final id in ollamaIds) _resolver.spec(cfg, id)];
       }
-      final res = await client.get(uri, headers: mergedHeaders);
+      // Keep video rows even when the supplementary video capability catalog is down.
+      final openRouter = OpenRouterMediaModel.isHost(uri.host);
+      final listUri = openRouter
+          ? uri.replace(
+              queryParameters: {
+                ...uri.queryParameters,
+                'output_modalities': 'text,video,decisions,embeddings',
+              },
+            )
+          : uri;
+      final res = await client.get(listUri, headers: mergedHeaders);
       if (res.statusCode >= 200 && res.statusCode < 300) {
-        final data = jsonDecode(res.body)['data'] as List?;
-        if (data == null) return [];
-        final keyed = {
-          for (final row in _Http.modelRows(data)) row.id: row.json,
-        };
-        if (isModelScopeInferenceHost(uri.host)) {
-          for (final id in modelScopeCreationModels) {
+        final catalogRows = _Http.compatibleModelRows(
+          jsonDecode(utf8.decode(res.bodyBytes)),
+          uri.host,
+        );
+        final keyed = {for (final row in catalogRows) row.id: row.json};
+        if (ModelScopeRegion.forHost(uri.host) case final region?) {
+          for (final id in region.creationModels) {
             keyed.putIfAbsent(id, () => {'id': id});
           }
         }
-        if (OpenRouterMediaModel.isHost(uri.host)) {
+        if (openRouter) {
           await mergeOpenRouterMediaCatalogs(
             client,
             Uri.parse(cfg.baseUrl),
@@ -125,39 +173,35 @@ class OpenAIProvider extends BaseProvider {
         await replaceMetadata(rows);
         return [
           for (final row in rows)
-            _resolver.spec(cfg, row.id, displayName: row.id),
+            _resolver.spec(
+              cfg,
+              row.id,
+              displayName: switch ((
+                row.json['display_name'],
+                row.json['name'],
+              )) {
+                (final String label, _) when label.trim().isNotEmpty => label,
+                (_, final String label) when label.trim().isNotEmpty => label,
+                _ => row.id,
+              },
+            ),
         ];
       }
-    } finally {
-      client.close();
-    }
-
-    if (isLocalOpenAICompatibleProvider(cfg)) {
-      return _listOllamaModels(cfg);
-    }
-    return [];
-  }
-
-  Future<List<ModelSpec>> _listOllamaModels(ProviderConfig cfg) async {
-    final client = providerHttpClient(cfg);
-    try {
-      final uri = Uri.parse('${_ollamaBaseUrl(cfg.baseUrl)}/api/tags');
-      final res = await client.get(uri);
-      if (res.statusCode < 200 || res.statusCode >= 300) return [];
-      final obj = jsonDecode(res.body) as Map<String, dynamic>;
-      final data = (obj['models'] as List?) ?? [];
-      return [
-        for (final e in data)
-          if (e is Map)
-            if (((e['name'] ?? e['model'])?.toString().trim() ?? '').isNotEmpty)
-              ModelSpecResolver.instance
-                  .resolve(
-                    cfg,
-                    (e['name'] ?? e['model']).toString().trim(),
-                    displayName: (e['name'] ?? e['model']).toString().trim(),
-                  )
-                  .spec,
-      ];
+      if (isLocalOpenAICompatibleProvider(cfg)) {
+        final tagsUri = Uri.parse('${_ollamaBaseUrl(cfg.baseUrl)}/api/tags');
+        final tags = await client.get(tagsUri);
+        if (tags.statusCode >= 200 && tags.statusCode < 300) {
+          final body = jsonDecode(utf8.decode(tags.bodyBytes)) as Map;
+          await replaceMetadata(const []);
+          return [
+            for (final row in (body['models'] as List? ?? []).whereType<Map>())
+              if ((row['name'] ?? row['model']) case final String id
+                  when id.trim().isNotEmpty)
+                _resolver.spec(cfg, id.trim()),
+          ];
+        }
+      }
+      throw _Http.listFailure(res.statusCode, res.reasonPhrase, uri);
     } finally {
       client.close();
     }
@@ -182,15 +226,16 @@ class OpenAIProvider extends BaseProvider {
 class ClaudeProvider extends BaseProvider {
   static const String anthropicVersion = '2023-06-01';
   @override
-  Future<List<ModelSpec>> listModels(ProviderConfig cfg) async {
+  Future<List<ModelSpec>> listModels(
+    ProviderConfig cfg, {
+    CancelToken? cancelToken,
+  }) async {
     final resolver = ModelSpecResolver.instance;
     final replaceMetadata = await resolver.startModelListRefresh(cfg);
     final key = ProviderManager._effectiveApiKey(cfg);
-    final client = providerHttpClient(cfg);
+    final client = providerHttpClient(cfg, cancelToken: cancelToken);
     try {
-      final uri = Uri.parse(
-        "${cfg.baseUrl.replaceFirst(RegExp(r'/+$'), '')}/models",
-      );
+      final uri = Uri.parse(_Http.modelsUrl(cfg));
       final headers = <String, String>{'anthropic-version': anthropicVersion};
       if (key.isNotEmpty) headers['x-api-key'] = key;
       final res = await client.get(
@@ -200,7 +245,11 @@ class ClaudeProvider extends BaseProvider {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final obj = jsonDecode(res.body) as Map<String, dynamic>;
         final data = obj['data'] as List?;
-        if (data == null) return [];
+        if (data == null) {
+          throw const FormatException(
+            'Expected a model list in the data field.',
+          );
+        }
         final rows = _Http.modelRows(data);
         await replaceMetadata(rows);
         return [
@@ -215,7 +264,7 @@ class ClaudeProvider extends BaseProvider {
             ),
         ];
       }
-      return [];
+      throw _Http.listFailure(res.statusCode, res.reasonPhrase, uri);
     } finally {
       client.close();
     }
@@ -223,7 +272,7 @@ class ClaudeProvider extends BaseProvider {
 }
 
 class GoogleProvider extends BaseProvider {
-  String _buildUrl(ProviderConfig cfg) {
+  static String _buildUrl(ProviderConfig cfg) {
     final host = Uri.tryParse(cfg.baseUrl)?.host ?? '';
     final directGoogle =
         host == 'generativelanguage.googleapis.com' ||
@@ -237,17 +286,17 @@ class GoogleProvider extends BaseProvider {
       final location = (cfg.location ?? '').trim();
       return "${providerVertexOrigin(cfg, location.isEmpty ? 'us-central1' : location)}/v1beta1/publishers/google/models";
     }
-    final base = cfg.baseUrl.endsWith('/')
-        ? cfg.baseUrl.substring(0, cfg.baseUrl.length - 1)
-        : cfg.baseUrl;
-    return '$base/models';
+    return _Http.modelsUrl(cfg);
   }
 
   @override
-  Future<List<ModelSpec>> listModels(ProviderConfig cfg) async {
+  Future<List<ModelSpec>> listModels(
+    ProviderConfig cfg, {
+    CancelToken? cancelToken,
+  }) async {
     final resolver = ModelSpecResolver.instance;
     final replaceMetadata = await resolver.startModelListRefresh(cfg);
-    final client = providerHttpClient(cfg);
+    final client = providerHttpClient(cfg, cancelToken: cancelToken);
     try {
       final url = _buildUrl(cfg);
       final headers = <String, String>{};
@@ -276,6 +325,7 @@ class GoogleProvider extends BaseProvider {
         }
       }
       final out = <ModelSpec>[];
+      Object? failure;
       try {
         final base = Uri.parse(url);
         final rows = <String, ModelListRow>{};
@@ -289,15 +339,23 @@ class GoogleProvider extends BaseProvider {
               page,
               headers: _Http.modelListHeaders(cfg, headers),
             );
-            if (res.statusCode < 200 || res.statusCode >= 300) break;
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+              throw _Http.listFailure(res.statusCode, res.reasonPhrase, page);
+            }
             data = jsonDecode(res.body) as Map<String, dynamic>;
-          } on Exception {
+          } catch (error) {
+            failure = error;
             break;
           }
           final models = cfg.vertexAI == true
               ? data['publisherModels'] ?? data['models']
               : data['models'];
-          if (models is! List) break;
+          if (models is! List) {
+            failure = const FormatException(
+              'Expected a models array in the response.',
+            );
+            break;
+          }
           for (final row in models.whereType<Map>()) {
             final name = row['name'];
             if (name is! String) continue;
@@ -348,7 +406,9 @@ class GoogleProvider extends BaseProvider {
             ),
           );
         }
-      } catch (_) {}
+      } catch (error) {
+        failure = error;
+      }
 
       // Vertex listModels only returns Gemini under publishers/google.
       // Merge Anthropic ids from the models.dev Vertex Anthropic catalog.
@@ -369,6 +429,7 @@ class GoogleProvider extends BaseProvider {
           }
         }
       }
+      if (out.isEmpty && failure != null) throw failure;
       return out;
     } finally {
       client.close();
@@ -378,7 +439,10 @@ class GoogleProvider extends BaseProvider {
 
 class LocalLiteRtProvider extends BaseProvider {
   @override
-  Future<List<ModelSpec>> listModels(ProviderConfig cfg) async {
+  Future<List<ModelSpec>> listModels(
+    ProviderConfig cfg, {
+    CancelToken? cancelToken,
+  }) async {
     return [
       for (final id in cfg.models)
         ModelSpecResolver.instance.resolve(cfg, id, displayName: id).spec,
@@ -388,7 +452,10 @@ class LocalLiteRtProvider extends BaseProvider {
 
 class DifyProvider extends BaseProvider {
   @override
-  Future<List<ModelSpec>> listModels(ProviderConfig cfg) async {
+  Future<List<ModelSpec>> listModels(
+    ProviderConfig cfg, {
+    CancelToken? cancelToken,
+  }) async {
     return [
       for (final id in cfg.models)
         ModelSpecResolver.instance.resolve(cfg, id, displayName: id).spec,
@@ -452,9 +519,31 @@ class ProviderManager {
     }
   }
 
-  static Future<List<ModelSpec>> listModels(ProviderConfig cfg) {
+  /// A fixed HTTP path is only meaningful for providers with one list endpoint.
+  static String? modelListPath(ProviderConfig cfg) {
+    if (cfg.isOAuth ||
+        cfg.isFal ||
+        OllamaModelService.apiRoot(cfg) != null ||
+        ReplicateMediaModel.isHost(Uri.tryParse(cfg.baseUrl)?.host)) {
+      return null;
+    }
+    final kind = ProviderConfig.classify(
+      cfg.id,
+      explicitType: cfg.providerType,
+    );
+    return Uri.tryParse(
+      kind == ProviderKind.google
+          ? GoogleProvider._buildUrl(cfg)
+          : _Http.modelsUrl(cfg),
+    )?.path;
+  }
+
+  static Future<List<ModelSpec>> listModels(
+    ProviderConfig cfg, {
+    CancelToken? cancelToken,
+  }) {
     if (cfg.isOAuth) return ProviderOAuthService.instance.models(cfg);
-    return forConfig(cfg).listModels(cfg);
+    return forConfig(cfg).listModels(cfg, cancelToken: cancelToken);
   }
 
   static String connectionTestUrl(

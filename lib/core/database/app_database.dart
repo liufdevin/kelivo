@@ -857,14 +857,15 @@ class AppDatabase extends _$AppDatabase {
   // migrations. Schema 5 adds isolated GenUI state and its derived search index;
   // schema 4 was never published. Schema 6 adds media creation records.
   // Schema 7 indexes generation runs by target revision. Schema 8 adds the
-  // usage ledger and a message time index. Every version outside
+  // usage ledger and a message time index. Schema 9 records media generation usage.
+  // Every version outside
   // [publishedSchemaVersions] belongs to an unpublished or future format and
   // is rejected.
-  static const currentSchemaVersion = 8;
+  static const currentSchemaVersion = 9;
 
   /// Every schema that has ever shipped. A file at any of these can be
   /// upgraded by `SchemaMigrations`; anything else is rejected outright.
-  static const publishedSchemaVersions = <int>{1, 2, 3, 5, 6, 7, 8};
+  static const publishedSchemaVersions = <int>{1, 2, 3, 5, 6, 7, 8, 9};
 
   /// Whether a live application connection may use a file as-is: either freshly
   /// created (0) or already at the current schema.
@@ -911,9 +912,15 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
+  /// A private candidate on an existing restore isolate can execute SQLite
+  /// locally, without copying its message batches to a second worker.
+  factory AppDatabase.onRestoreWorker(File file) =>
+      AppDatabase(_openExecutor(file, onRestoreWorker: true));
+
   static QueryExecutor _openExecutor(
     File file, {
     bool requireExisting = false,
+    bool onRestoreWorker = false,
   }) {
     if (requireExisting &&
         FileSystemEntity.typeSync(file.path, followLinks: false) !=
@@ -921,93 +928,92 @@ class AppDatabase extends _$AppDatabase {
       throw StateError('database_missing_with_prior_data');
     }
     final openingIsolatePort = Isolate.current.controlPort;
-    return NativeDatabase.createInBackground(
-      file,
-      setup: (database) {
-        if (requireExisting && database.userVersion == 0) {
-          throw StateError('database_missing_with_prior_data');
-        }
-        if (!AppDatabase.acceptsLiveSchema(database.userVersion)) {
-          throw StateError('database_schema_version');
-        }
-        // This callback is registered and invoked by SQLite on drift's worker
-        // isolate. Keep it non-deterministic so a multi-row profile query
-        // cannot be folded into a single callback by SQLite.
-        database.createFunction(
-          functionName: _executionIsolateProbeFunction,
-          argumentCount: const AllowedArgumentCount(0),
-          deterministic: false,
-          directOnly: true,
-          function: (_) =>
-              Isolate.current.controlPort == openingIsolatePort ? 1 : 0,
-        );
-        // Range previews receive lengths and presence flags, never text bodies.
-        // Dart's UTF-16 length and trim semantics match in-memory selection.
-        database.createFunction(
-          functionName: 'kelivo_text_length',
-          argumentCount: const AllowedArgumentCount(1),
-          deterministic: true,
-          directOnly: true,
-          function: (args) => (args.single as String).length,
-        );
-        // Background prompts consume a trimmed prefix. Clip on this worker
-        // before transferring text and keep the last Unicode scalar intact.
-        database.createFunction(
-          functionName: 'kelivo_trimmed_prefix',
-          argumentCount: const AllowedArgumentCount(2),
-          deterministic: true,
-          directOnly: true,
-          function: (args) {
-            final text = (args[0] as String? ?? '').trim();
-            final limit = args[1] as int;
-            return text.length <= limit
-                ? text
-                : text.substring(0, utf16SafeTailStart(text, limit));
-          },
-        );
-        database.createFunction(
-          functionName: 'kelivo_timestamp_micros',
-          argumentCount: const AllowedArgumentCount(1),
-          deterministic: true,
-          directOnly: true,
-          function: (args) =>
-              DateTime.parse(args.single as String).microsecondsSinceEpoch,
-        );
-        database.createFunction(
-          functionName: 'kelivo_has_context_content',
-          argumentCount: const AllowedArgumentCount(2),
-          deterministic: true,
-          directOnly: true,
-          function: (args) {
-            final kind = args[0] as String;
-            final payload = args[1] as String;
-            if (kind == 'text') return payload.trim().isNotEmpty ? 1 : 0;
-            if (kind != 'image' && kind != 'file') return 0;
-            try {
-              MessagePart.fromRow(kind, payload);
-              return 1;
-            } on FormatException {
-              return 0;
-            }
-          },
-        );
-        installSearchFunctions(database);
-        database.execute('PRAGMA journal_mode = WAL;');
-        database.execute('PRAGMA foreign_keys = ON;');
-        database.execute('PRAGMA busy_timeout = $busyTimeoutMillis;');
-        database.execute('PRAGMA synchronous = NORMAL;');
-        database.execute(
-          'PRAGMA wal_autocheckpoint = $walAutoCheckpointPages;',
-        );
-        database.execute('PRAGMA journal_size_limit = $journalSizeLimitBytes;');
-      },
-    );
+    void setup(sqlite.Database database) {
+      if (requireExisting && database.userVersion == 0) {
+        throw StateError('database_missing_with_prior_data');
+      }
+      if (!AppDatabase.acceptsLiveSchema(database.userVersion)) {
+        throw StateError('database_schema_version');
+      }
+      // This callback is registered and invoked by SQLite on drift's worker
+      // isolate. Keep it non-deterministic so a multi-row profile query
+      // cannot be folded into a single callback by SQLite.
+      database.createFunction(
+        functionName: _executionIsolateProbeFunction,
+        argumentCount: const AllowedArgumentCount(0),
+        deterministic: false,
+        directOnly: true,
+        function: (_) =>
+            Isolate.current.controlPort == openingIsolatePort ? 1 : 0,
+      );
+      // Range previews receive lengths and presence flags, never text bodies.
+      // Dart's UTF-16 length and trim semantics match in-memory selection.
+      database.createFunction(
+        functionName: 'kelivo_text_length',
+        argumentCount: const AllowedArgumentCount(1),
+        deterministic: true,
+        directOnly: true,
+        function: (args) => (args.single as String).length,
+      );
+      // Background prompts consume a trimmed prefix. Clip on this worker
+      // before transferring text and keep the last Unicode scalar intact.
+      database.createFunction(
+        functionName: 'kelivo_trimmed_prefix',
+        argumentCount: const AllowedArgumentCount(2),
+        deterministic: true,
+        directOnly: true,
+        function: (args) {
+          final text = (args[0] as String? ?? '').trim();
+          final limit = args[1] as int;
+          return text.length <= limit
+              ? text
+              : text.substring(0, utf16SafeTailStart(text, limit));
+        },
+      );
+      database.createFunction(
+        functionName: 'kelivo_timestamp_micros',
+        argumentCount: const AllowedArgumentCount(1),
+        deterministic: true,
+        directOnly: true,
+        function: (args) =>
+            DateTime.parse(args.single as String).microsecondsSinceEpoch,
+      );
+      database.createFunction(
+        functionName: 'kelivo_has_context_content',
+        argumentCount: const AllowedArgumentCount(2),
+        deterministic: true,
+        directOnly: true,
+        function: (args) {
+          final kind = args[0] as String;
+          final payload = args[1] as String;
+          if (kind == 'text') return payload.trim().isNotEmpty ? 1 : 0;
+          if (kind != 'image' && kind != 'file') return 0;
+          try {
+            MessagePart.fromRow(kind, payload);
+            return 1;
+          } on FormatException {
+            return 0;
+          }
+        },
+      );
+      installSearchFunctions(database);
+      database.execute('PRAGMA journal_mode = WAL;');
+      database.execute('PRAGMA foreign_keys = ON;');
+      database.execute('PRAGMA busy_timeout = $busyTimeoutMillis;');
+      database.execute('PRAGMA synchronous = NORMAL;');
+      database.execute('PRAGMA wal_autocheckpoint = $walAutoCheckpointPages;');
+      database.execute('PRAGMA journal_size_limit = $journalSizeLimitBytes;');
+    }
+
+    return onRestoreWorker
+        ? NativeDatabase(file, setup: setup)
+        : NativeDatabase.createInBackground(file, setup: setup);
   }
 
-  /// Registers the functions the message search index runs on its worker.
+  /// Registers the functions that read message text on the database worker.
   ///
-  /// The index and its excerpts are derived there, so message bodies never
-  /// cross to the UI isolate for searching.
+  /// The search index, its excerpts and list previews are derived there, so
+  /// message bodies never cross to the UI isolate to be searched or listed.
   static void installSearchFunctions(CommonDatabase database) {
     database.createFunction(
       functionName: 'kelivo_search_text',
@@ -1025,6 +1031,13 @@ class AppDatabase extends _$AppDatabase {
         args[0] as String? ?? '',
         (jsonDecode(args[1] as String) as List).cast<String>(),
       ),
+    );
+    database.createFunction(
+      functionName: 'kelivo_preview_text',
+      argumentCount: const AllowedArgumentCount(1),
+      deterministic: true,
+      directOnly: true,
+      function: (args) => messagePreviewText(args.single as String? ?? ''),
     );
   }
 
@@ -1236,7 +1249,35 @@ FROM probe;
         schema.idxMessagesTimestamp,
       ]);
       await customStatement(usageLedgerBackfillSql());
-      await customStatement(usageDayRebuildSql());
+      await customStatement(usageDayRebuildSql('', false));
+    },
+    from8To9: (m, schema) async {
+      await _addMissingColumn(
+        m,
+        schema.usageEventRows,
+        schema.usageEventRows.mediaRequestId,
+      );
+      await _addMissingColumn(
+        m,
+        schema.usageEventRows,
+        schema.usageEventRows.mediaUsageJson,
+      );
+      await _addMissingColumn(
+        m,
+        schema.usageDayRows,
+        schema.usageDayRows.imageCount,
+      );
+      await _addMissingColumn(
+        m,
+        schema.usageDayRows,
+        schema.usageDayRows.videoCount,
+      );
+      await _addMissingColumn(
+        m,
+        schema.usageDayRows,
+        schema.usageDayRows.videoSeconds,
+      );
+      await _recreateDerivedObjects(m, [schema.idxUsageMediaRequest]);
     },
   );
 
@@ -1247,56 +1288,75 @@ FROM probe;
   /// [scope] narrows the messages with further `AND` conditions on `m`.
   static String usageLedgerBackfillSql([String scope = '']) =>
       '''
+    WITH requests AS (
+      SELECT m.id, m.timestamp, m.provider_id, m.model_id, c.assistant_id,
+        m.conversation_id, r.key AS round_index,
+        CASE WHEN r.key IS NULL THEN m.duration_ms END AS duration_ms,
+        COALESCE(CASE WHEN r.key IS NULL THEN m.prompt_tokens
+          ELSE json_extract(r.value, '\$.promptTokens') END, 0) AS prompt,
+        COALESCE(CASE WHEN r.key IS NULL THEN m.completion_tokens
+          ELSE json_extract(r.value, '\$.completionTokens') END, 0) AS completion,
+        COALESCE(CASE WHEN r.key IS NULL THEN m.total_tokens
+          ELSE json_extract(r.value, '\$.totalTokens') END, 0) AS total,
+        COALESCE(CASE WHEN r.key IS NULL THEN m.cached_tokens
+          ELSE json_extract(r.value, '\$.cachedTokens') END, 0) AS cached,
+        COALESCE(CASE WHEN r.key IS NULL
+          THEN CAST(json_extract(m.extras_json, '\$."tokens.cacheWrite"') AS INTEGER)
+          ELSE json_extract(r.value, '\$.cacheWriteTokens') END, 0) AS written,
+        COALESCE(CASE WHEN r.key IS NULL
+          THEN CAST(json_extract(m.extras_json, '\$."tokens.reasoning"') AS INTEGER)
+          ELSE json_extract(r.value, '\$.reasoningTokens') END, 0) AS reasoning
+      FROM message_rows m
+      JOIN conversation_rows c ON c.id = m.conversation_id
+      LEFT JOIN json_each(m.extras_json, '\$."tokens.byRequest"') r
+        ON r.type = 'object' AND typeof(r.key) = 'integer'
+      WHERE COALESCE(m.prompt_tokens, 0) + COALESCE(m.completion_tokens, 0)
+        + COALESCE(m.total_tokens, 0) > 0
+        AND m.id NOT IN (SELECT message_id FROM usage_event_rows
+          WHERE message_id IS NOT NULL)
+        $scope
+    )
     INSERT INTO usage_event_rows (timestamp, local_day, purpose, provider_id,
       model_id, assistant_id, conversation_id, message_id, input_tokens,
       output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
       estimated, duration_ms, source)
-    SELECT m.timestamp,
-      CAST(strftime('%Y%m%d', m.timestamp / 1000000.0, 'unixepoch',
+    SELECT timestamp,
+      CAST(strftime('%Y%m%d', timestamp / 1000000.0, 'unixepoch',
         'localtime') AS INTEGER),
-      'chat',
-      COALESCE(NULLIF(TRIM(m.provider_id), ''), ''),
-      COALESCE(NULLIF(TRIM(m.model_id), ''), ''),
-      COALESCE(NULLIF(TRIM(c.assistant_id), ''), ''),
-      m.conversation_id, m.id,
-      -- A message that kept only a total has no split; count it as input.
-      CASE WHEN COALESCE(m.prompt_tokens, 0) > 0 THEN m.prompt_tokens
-        ELSE MAX(COALESCE(m.total_tokens, 0)
-          - COALESCE(m.completion_tokens, 0), 0) END,
-      COALESCE(m.completion_tokens, 0),
-      COALESCE(m.cached_tokens, 0),
-      COALESCE(CAST(json_extract(m.extras_json, '\$."tokens.cacheWrite"')
-        AS INTEGER), 0),
-      COALESCE(CAST(json_extract(m.extras_json, '\$."tokens.reasoning"')
-        AS INTEGER), 0),
-      COALESCE(m.prompt_tokens, 0) = 0
-        AND COALESCE(m.total_tokens, 0) > COALESCE(m.completion_tokens, 0),
-      m.duration_ms, 'backfill'
-    FROM message_rows m
-    JOIN conversation_rows c ON c.id = m.conversation_id
-    WHERE COALESCE(m.prompt_tokens, 0) + COALESCE(m.completion_tokens, 0)
-      + COALESCE(m.total_tokens, 0) > 0
-      AND m.id NOT IN (SELECT message_id FROM usage_event_rows
-        WHERE message_id IS NOT NULL)
-      $scope
-    ORDER BY m.timestamp;
+      CASE WHEN round_index > 0 THEN 'toolRound' ELSE 'chat' END,
+      COALESCE(NULLIF(TRIM(provider_id), ''), ''),
+      COALESCE(NULLIF(TRIM(model_id), ''), ''),
+      COALESCE(NULLIF(TRIM(assistant_id), ''), ''),
+      conversation_id, id,
+      -- A total alone is estimated input, even in a zero-filled snapshot.
+      CASE WHEN prompt > 0 THEN prompt ELSE MAX(total - completion, 0) END,
+      completion, cached, written, reasoning,
+      prompt = 0 AND total > completion, duration_ms, 'backfill'
+    FROM requests
+    ORDER BY timestamp, round_index;
   ''';
 
   /// Derives day rows from the requests matching [where]. Callers delete the
   /// same day rows first.
-  static String usageDayRebuildSql([String where = '']) =>
+  static String usageDayRebuildSql([String where = '', bool media = true]) =>
       '''
     INSERT INTO usage_day_rows (local_day, provider_id, model_id, purpose,
       assistant_id, currency, requests, estimated_requests, input_tokens,
       output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-      cost_micros, speed_tokens, speed_ms)
+      cost_micros, speed_tokens, speed_ms
+      ${media ? ', image_count, video_count, video_seconds' : ''})
     SELECT local_day, provider_id, model_id, purpose, assistant_id,
       COALESCE(currency, ''), COUNT(*), SUM(estimated), SUM(input_tokens),
       SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
       SUM(reasoning_tokens), SUM(COALESCE(cost_micros, 0)),
-      SUM(CASE WHEN $usageSpeedKnownSql THEN output_tokens ELSE 0 END),
-      SUM(CASE WHEN $usageSpeedKnownSql
+      SUM(CASE WHEN ${media ? 'media_usage_json IS NULL AND' : ''} $usageSpeedKnownSql THEN output_tokens ELSE 0 END),
+      SUM(CASE WHEN ${media ? 'media_usage_json IS NULL AND' : ''} $usageSpeedKnownSql
         THEN duration_ms - COALESCE(ttft_ms, 0) ELSE 0 END)
+      ${media ? r'''
+      , SUM(CASE WHEN json_extract(media_usage_json, '$.mode') = 'image' THEN json_extract(media_usage_json, '$.count') ELSE 0 END)
+      , SUM(CASE WHEN json_extract(media_usage_json, '$.mode') = 'video' THEN json_extract(media_usage_json, '$.count') ELSE 0 END)
+      , SUM(COALESCE(json_extract(media_usage_json, '$.seconds'), 0))
+      ''' : ''}
     FROM usage_event_rows $where
     GROUP BY local_day, provider_id, model_id, purpose, assistant_id,
       COALESCE(currency, '');

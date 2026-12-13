@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/utils/token_format.dart';
 import '../../../icons/lucide_adapter.dart';
 import '../../../theme/app_font_weights.dart';
 import '../models/stats_models.dart';
@@ -113,9 +114,24 @@ class StatsCostCard extends StatelessWidget {
               l10n.statsPageTokenCount(formatStatsTokens(totals.tokens)),
               style: statsSubStyle(context),
             ),
+            if (totals.imageCount > 0)
+              Text(
+                l10n.creationImagesCount(totals.imageCount),
+                style: statsSubStyle(context),
+              ),
+            if (totals.videoCount > 0)
+              Text(
+                l10n.statsMediaVideoCount(totals.videoCount),
+                style: statsSubStyle(context),
+              ),
+            if (totals.videoSeconds > 0)
+              Text(
+                l10n.statsMediaSeconds(formatMediaSeconds(totals.videoSeconds)),
+                style: statsSubStyle(context),
+              ),
             if (totals.cacheHitRate case final rate?)
               Text(
-                l10n.statsPageCacheHit(formatStatsPercent(rate)),
+                l10n.statsPageCacheHit(formatCacheHitRate(rate)),
                 style: statsSubStyle(context),
               ),
           ],
@@ -157,10 +173,12 @@ class StatsCostCard extends StatelessWidget {
           if (totals.unpricedModels > 0) ...[
             const SizedBox(height: 12),
             _Notice(
-              text: l10n.statsPageUnpricedNotice(
-                totals.unpricedModels,
-                formatStatsTokens(totals.unpricedTokens),
-              ),
+              text: totals.unpricedTokens == 0
+                  ? l10n.statsMediaUnpriced(totals.unpricedModels)
+                  : l10n.statsPageUnpricedNotice(
+                      totals.unpricedModels,
+                      formatStatsTokens(totals.unpricedTokens),
+                    ),
               color: context.appColors.warning,
             ),
           ],

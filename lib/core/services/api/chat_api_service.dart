@@ -1,5 +1,7 @@
+import 'request_tool_declarations.dart';
 import 'providers/openai/native_compaction.dart';
 import 'providers/openai/responses_request.dart';
+import 'providers/openai/responses_media.dart';
 import '../../models/native_compaction.dart';
 import 'native_compaction_context.dart';
 import 'generation/model_request_attempts.dart';
@@ -75,8 +77,13 @@ class ChatApiService {
       final body = await buildOpenAIResponsesBody(
         nativeResponsesConfig(config),
         modelId,
-        RequestHistoryContext.identify(messages),
+        RequestHistoryContext.identify(
+          imageContext == null
+              ? messages
+              : messages.map(imageContext.nativeCompactionMessage).toList(),
+        ),
         tools: tools,
+        media: ResponsesMediaInput.forCompaction(),
         stream: stream,
       );
       return await imageContext?.project(body, preserveSources: true) ?? body;
@@ -388,6 +395,7 @@ class ChatApiService {
     AutoRetryOptions? retryOverride,
     RequestImageContext? imageContext,
     RequestHistoryContext? historyContext,
+    RequestToolDeclarations? toolDeclarations,
     Duration? requestTimeout,
     void Function()? onRequestDispatched,
     // Who the statistics charge this to. Requests are recorded either way.
@@ -407,6 +415,7 @@ class ChatApiService {
     var usageStatus = UsageStatus.cancelled;
     var streamFailed = false;
     final toolCancellation = ToolCallCancellation(
+      declarations: toolDeclarations,
       isCancelled: () => sessionToken.isCancelled,
       cancelled: _whenCancelled(sessionToken),
     );
@@ -476,6 +485,16 @@ class ChatApiService {
             !textOnly &&
             (skipImageParsing || ocrActive || useZhipuLayoutParsing),
       );
+      if (!textOnly &&
+          kind == ProviderKind.openai &&
+          config.useResponseApi == true) {
+        ResponsesMediaInput.validateLatest(
+          config,
+          spec,
+          unicodeSafeMessages,
+          userImagePaths,
+        );
+      }
       final safeMessages = await stripUnsupportedMediaFromMessages(
         spec.supportsImageInput
             ? unicodeSafeMessages
@@ -569,8 +588,8 @@ class ChatApiService {
               onRequestDispatched: meter == null
                   ? onRequestDispatched
                   : () {
-                      meter.dispatched();
                       onRequestDispatched?.call();
+                      meter.dispatched();
                     },
               codexTurnState: codexTurnState,
               retryRound: retryRound,
@@ -756,16 +775,7 @@ class ChatApiService {
           onRequestDispatched: onRequestDispatched == null
               ? null
               : (request) {
-                  // Claude can upload code-execution attachments before the
-                  // first Messages request. Only count the model attempt.
-                  final claudeUpload =
-                      kind == ProviderKind.claude &&
-                      request.url.pathSegments.lastOrNull == 'files' &&
-                      request.headers['content-type']?.startsWith(
-                            'multipart/form-data',
-                          ) ==
-                          true;
-                  if (request.method == 'POST' && !claudeUpload) {
+                  if (ModelRequestAttempts.isModelRequest(request)) {
                     onRequestDispatched();
                   }
                 },
@@ -1000,6 +1010,7 @@ class ChatApiService {
     required String modelId,
     required String prompt,
     String? conversationId,
+    String? requestId,
     Map<String, String>? extraHeaders,
     Map<String, dynamic>? extraBody,
     ReasoningRequest reasoning = ReasoningRequest.auto,
@@ -1011,6 +1022,7 @@ class ChatApiService {
       config: config,
       modelId: modelId,
       conversationId: conversationId,
+      requestId: requestId,
       messages: [
         {'role': 'user', 'content': prompt},
       ],

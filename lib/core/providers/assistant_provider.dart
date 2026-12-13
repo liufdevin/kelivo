@@ -47,6 +47,7 @@ class AssistantProvider extends ChangeNotifier {
   }
 
   late final Future<void> loaded;
+  bool get isLoaded => _isLoaded;
 
   Future<void> _load() async {
     if (!preferences.isLoaded) {
@@ -399,6 +400,10 @@ class AssistantProvider extends ChangeNotifier {
               ? List<String>.of(source.mcpServerIds)
               : const [],
           allowConversationMcp: options.mcp && source.allowConversationMcp,
+          delegationEnabled: options.tools && source.delegationEnabled,
+          delegateAssistantIds: options.tools
+              ? List.of(source.delegateAssistantIds)
+              : const [],
           localToolIds: options.tools
               ? List<String>.of(source.localToolIds)
               : const [],
@@ -612,9 +617,12 @@ class AssistantProvider extends ChangeNotifier {
         systemPromptRevision: current.systemPromptRevision + 1,
       );
     }
+    final profileRevoked = current.canUseUserProfile && !next.canUseUserProfile;
     _assistants[currentIndex] = next;
+    // A waiting tool round must see the revocation before persistence yields.
+    if (profileRevoked) notifyListeners();
     await _persist();
-    notifyListeners();
+    if (!profileRevoked) notifyListeners();
   }
 
   Future<void> setSearchEnabledForCurrentAssistant(bool enabled) async {

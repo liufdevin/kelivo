@@ -70,6 +70,26 @@ void main() {
       AttachmentFileLock.synchronized(() async {});
 
   test(
+    'deleting plain text prunes index-only sessions with no tracked assets',
+    () async {
+      final conversation = await chat.createConversation(title: 'Text');
+      final message = await chat.addMessage(
+        conversationId: conversation.id,
+        role: 'user',
+        content: 'Hello',
+      );
+      final index = await fixture.file('sessions/empty/.attachment-index.json');
+      final output = await fixture.file('sessions/other/outputs/keep.txt');
+      expect(await repository.hasTrackedAssets(), isFalse);
+
+      await chat.deleteMessage(message.id);
+
+      expect(await index.parent.exists(), isFalse);
+      expect(await output.exists(), isTrue);
+    },
+  );
+
+  test(
     'zero days removes the last reference immediately and keeps a fork',
     () async {
       await fixture.preferences.setInt(AttachmentRetention.preferenceKey, 0);
@@ -573,6 +593,61 @@ void main() {
     },
   );
 
+  for (final temporary in [false, true]) {
+    test(
+      'subtask citations protect files in the shared parent session (temporary=$temporary)',
+      () async {
+        final parent = temporary
+            ? await chat.createDraftConversation(
+                title: 'Temporary',
+                temporary: true,
+              )
+            : await chat.createConversation(title: 'Parent');
+        final origin = await chat.addMessage(
+          conversationId: parent.id,
+          role: 'assistant',
+          content: 'Delegated',
+        );
+        final child = Conversation(
+          title: 'Research',
+          extras: {
+            'subagent': {
+              'parent': parent.id,
+              'message': origin.id,
+              'shareParentFiles': true,
+            },
+          },
+        );
+        await chat.createSubtasks(parent.id, origin.id, [child]);
+        final file = await fixture.file(
+          'sessions/${parent.id}/outputs/report.txt',
+        );
+        await chat.addMessage(
+          conversationId: child.id,
+          role: 'assistant',
+          content: '[report](kelivo://chat/outputs/report.txt)',
+        );
+        await chat.addMessage(
+          conversationId: parent.id,
+          role: 'assistant',
+          content: '[delivered](kelivo://chat/${child.id}/outputs/report.txt)',
+        );
+        final usage = await StorageAttachmentUsage.load();
+        expect(usage.isInUse(file.path), isTrue);
+        expect(usage.conversationsFor(file.path).keys.toSet(), {
+          parent.id,
+          child.id,
+        });
+        expect(
+          usage.conversationsFor(
+            '${fixture.root.path}/sessions/${child.id}/outputs/report.txt',
+          ),
+          isEmpty,
+        );
+      },
+    );
+  }
+
   test(
     'empty-folder cleanup waits for a tool writer and preserves its new file',
     () async {
@@ -588,6 +663,25 @@ void main() {
       });
       expect((await cleanup).directories, 0);
       expect(File('${session.path}/outputs/new.txt').existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'an empty root is checked again after a pending workspace writer',
+    () async {
+      final sessions = Directory('${fixture.root.path}/sessions');
+      await sessions.create(recursive: true);
+      final index = File('${sessions.path}/new/.attachment-index.json');
+      late Future<({int bytes, int files, int directories})> cleanup;
+      await WorkspaceFileCoordinator.run(sessions.path, () async {
+        cleanup = StorageAttachmentUsage.cleanSessions(
+          sessionsDirectory: sessions,
+        );
+        await index.parent.create();
+        await index.writeAsString('{}');
+      });
+      expect((await cleanup).directories, 1);
+      expect(index.parent.existsSync(), isFalse);
     },
   );
 }
