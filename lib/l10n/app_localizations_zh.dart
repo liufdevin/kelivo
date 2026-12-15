@@ -4270,7 +4270,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get modelSpecFormMaxOutput => '最大输出';
 
   @override
-  String get modelSpecFormPricingSection => '定价 / 1M';
+  String get modelSpecFormPricingSection => '定价';
+
+  @override
+  String get modelSpecFormPerRequestHint => '每次模型请求按固定单价计费。使用工具时，一条回复可能需要多次请求。';
 
   @override
   String get modelSpecFormPricingInput => '输入';
@@ -4400,6 +4403,119 @@ class AppLocalizationsZh extends AppLocalizations {
   String get providerDetailPageModelsTab => '模型';
 
   @override
+  String get providerDetailWebsite => '官网';
+
+  @override
+  String get providerDetailBuy => '购买';
+
+  @override
+  String get providerDetailEditName => '编辑名称';
+
+  @override
+  String get providerDetailChangeAvatar => '更换头像';
+
+  @override
+  String get providerDetailEnabled => '已启用';
+
+  @override
+  String get providerDetailDisabled => '已停用';
+
+  @override
+  String get providerDetailBalanceOff => '未开启';
+
+  @override
+  String get providerDetailBalanceFailed => '查询失败';
+
+  @override
+  String get providerDetailConnection => '连接';
+
+  @override
+  String get providerDetailInterface => '接口';
+
+  @override
+  String get providerDetailResponsesTitle => 'Response API';
+
+  @override
+  String get providerDetailResponsesHint => '改用 /responses 接口发送请求';
+
+  @override
+  String get providerDetailCacheKeyHint => '附加 prompt_cache_key，需供应商支持';
+
+  @override
+  String get providerDetailVertexHint => '改用区域、项目 ID 与服务账号 JSON 认证';
+
+  @override
+  String get providerDetailClaudeCacheHint => '调用 Claude 时附加 cache_control';
+
+  @override
+  String get providerDetailMultiKeyHint => '多个 Key 按负载均衡策略轮换';
+
+  @override
+  String get providerDetailMoreHint => '上下文窗口、请求预算、网络代理、自定义请求、计价';
+
+  @override
+  String get providerDetailTestHeading => '连接测试';
+
+  @override
+  String get providerDetailUntested => '尚未测试';
+
+  @override
+  String get providerDetailTestHint => '发一次最小请求，确认 Key 和地址可用';
+
+  @override
+  String get providerDetailAwaiting => '等待供应商响应';
+
+  @override
+  String get providerDetailTestFailed => '测试失败';
+
+  @override
+  String get providerDetailModified => '配置已修改';
+
+  @override
+  String get providerDetailRetestHint => '改动后还没有测试';
+
+  @override
+  String get providerDetailTestModel => '测试模型';
+
+  @override
+  String get providerDetailRequestDetails => '请求详情';
+
+  @override
+  String get providerDetailResponse => '响应';
+
+  @override
+  String get providerDetailSearch => '搜索模型';
+
+  @override
+  String providerDetailMatches(int count) {
+    return '匹配 $count 个';
+  }
+
+  @override
+  String providerDetailNoMatch(String query) {
+    return '没有名称包含“$query”的模型';
+  }
+
+  @override
+  String providerDetailEmptyHint(String provider) {
+    return '从 $provider 获取可用模型，或手动填写模型 ID。';
+  }
+
+  @override
+  String get providerDetailManualAdd => '手动添加';
+
+  @override
+  String get providerDetailStream => '流式';
+
+  @override
+  String providerDetailRemoved(String model) {
+    return '已移除 $model';
+  }
+
+  @override
+  String get providerDetailRestored => '已恢复';
+
+  @override
   String get providerDetailPageMore => '更多';
 
   @override
@@ -4427,6 +4543,10 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get providerSponsorSeanAiDescription =>
       '免注册、免填密钥，打开就能直接试聊 20 次！官网包月不限次数畅聊，不用算额度；注册、每日签到还送大量免费额度。提供入梦、DeepSeek、Gemini、Claude 等热门模型，陪伴创作、日常畅聊都拿手。';
+
+  @override
+  String get providerSponsorLaysoAiDescription =>
+      '一个 API Key 畅享 Claude、GPT、Gemini、DeepSeek、Grok、Codex 等主流 AI 模型，完全兼容 OpenAI 接口。精选模型低至官方价格 1 折以下，按量计费，无需订阅，智能路由，轻松接入 Kelivo 等主流 AI 客户端。注册即送 1🍪，邀请好友注册，双方各得 1🍪，好友每次充值均可享受推广返佣，让 AI 使用更省钱，邀请好友持续赚收益！';
 
   @override
   String get providerSponsorX6AiDescription =>
@@ -18873,7 +18993,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get creationGeminiCountHelp =>
-      'Gemini 不保证按指定张数出图。可在「创作」页选择总张数，Kelivo 会逐张请求，结果放在同一组。';
+      'Gemini 一次可能返回多张图片。Kelivo 会全部保留，累计达到所选张数后停止请求。';
 
   @override
   String get creationReferenceLimit => '参考图';
@@ -19856,6 +19976,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appUpdateWhatsNew => '看看更新了什么';
 
   @override
+  String get appUpdateNotesAction => '更新内容';
+
+  @override
   String appUpdateNotes(String version) {
     return 'Kelivo $version 更新内容';
   }
@@ -20290,7 +20413,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appControlAskTitle => '先问你';
 
   @override
-  String get appControlAskBody => '删除、替换密钥、更换地址、配置本地 MCP 命令、设置定时任务及批量修改会请求批准。';
+  String get appControlAskBody =>
+      '删除、替换密钥、更换地址、配置本地 MCP 命令、设置定时任务、提高子任务运行上限及批量修改会请求批准。';
 
   @override
   String get appControlLimitsTitle => '权限范围之外';
@@ -20385,6 +20509,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appControlUndoHistoryFailed => '改动已撤销，聊天记录未能保存这一步的最新状态。';
 
   @override
+  String get toolApprovalFullAccessScope => '主对话和所有子任务的待审批请求都会通过。';
+
+  @override
+  String get appControlSubagentLimit => '提高上限会影响所有助手，可能增加模型费用。';
+
+  @override
   String get subagentDelegation => '委派';
 
   @override
@@ -20441,12 +20571,25 @@ class AppLocalizationsZh extends AppLocalizations {
   String get subagentModelChoices => '可指定的模型';
 
   @override
-  String get subagentModelChoicesHelp => '主助手按你的要求从收藏里选';
+  String get subagentModelChoicesHelp =>
+      '主助手只能指定这里选中的模型。留空时，通用子代理跟随当前对话，其他助手使用各自的默认模型。';
 
   @override
   String subagentModelChoicesCount(int count) {
-    return '收藏的 $count 个';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '已选 $count 个',
+      zero: '未指定',
+    );
+    return '$_temp0';
   }
+
+  @override
+  String get modelSelectSheetClearSelection => '清空';
+
+  @override
+  String get modelSelectSheetSelected => '已选';
 
   @override
   String get subagentPlanning => '正在拆分任务';
@@ -24804,7 +24947,10 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get modelSpecFormMaxOutput => '最大输出';
 
   @override
-  String get modelSpecFormPricingSection => '定价 / 1M';
+  String get modelSpecFormPricingSection => '定价';
+
+  @override
+  String get modelSpecFormPerRequestHint => '每次模型请求按固定单价计费。使用工具时，一条回复可能需要多次请求。';
 
   @override
   String get modelSpecFormPricingInput => '输入';
@@ -24934,6 +25080,119 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get providerDetailPageModelsTab => '模型';
 
   @override
+  String get providerDetailWebsite => '官网';
+
+  @override
+  String get providerDetailBuy => '购买';
+
+  @override
+  String get providerDetailEditName => '编辑名称';
+
+  @override
+  String get providerDetailChangeAvatar => '更换头像';
+
+  @override
+  String get providerDetailEnabled => '已启用';
+
+  @override
+  String get providerDetailDisabled => '已停用';
+
+  @override
+  String get providerDetailBalanceOff => '未开启';
+
+  @override
+  String get providerDetailBalanceFailed => '查询失败';
+
+  @override
+  String get providerDetailConnection => '连接';
+
+  @override
+  String get providerDetailInterface => '接口';
+
+  @override
+  String get providerDetailResponsesTitle => 'Response API';
+
+  @override
+  String get providerDetailResponsesHint => '改用 /responses 接口发送请求';
+
+  @override
+  String get providerDetailCacheKeyHint => '附加 prompt_cache_key，需供应商支持';
+
+  @override
+  String get providerDetailVertexHint => '改用区域、项目 ID 与服务账号 JSON 认证';
+
+  @override
+  String get providerDetailClaudeCacheHint => '调用 Claude 时附加 cache_control';
+
+  @override
+  String get providerDetailMultiKeyHint => '多个 Key 按负载均衡策略轮换';
+
+  @override
+  String get providerDetailMoreHint => '上下文窗口、请求预算、网络代理、自定义请求、计价';
+
+  @override
+  String get providerDetailTestHeading => '连接测试';
+
+  @override
+  String get providerDetailUntested => '尚未测试';
+
+  @override
+  String get providerDetailTestHint => '发一次最小请求，确认 Key 和地址可用';
+
+  @override
+  String get providerDetailAwaiting => '等待供应商响应';
+
+  @override
+  String get providerDetailTestFailed => '测试失败';
+
+  @override
+  String get providerDetailModified => '配置已修改';
+
+  @override
+  String get providerDetailRetestHint => '改动后还没有测试';
+
+  @override
+  String get providerDetailTestModel => '测试模型';
+
+  @override
+  String get providerDetailRequestDetails => '请求详情';
+
+  @override
+  String get providerDetailResponse => '响应';
+
+  @override
+  String get providerDetailSearch => '搜索模型';
+
+  @override
+  String providerDetailMatches(int count) {
+    return '匹配 $count 个';
+  }
+
+  @override
+  String providerDetailNoMatch(String query) {
+    return '没有名称包含“$query”的模型';
+  }
+
+  @override
+  String providerDetailEmptyHint(String provider) {
+    return '从 $provider 获取可用模型，或手动填写模型 ID。';
+  }
+
+  @override
+  String get providerDetailManualAdd => '手动添加';
+
+  @override
+  String get providerDetailStream => '流式';
+
+  @override
+  String providerDetailRemoved(String model) {
+    return '已移除 $model';
+  }
+
+  @override
+  String get providerDetailRestored => '已恢复';
+
+  @override
   String get providerDetailPageMore => '更多';
 
   @override
@@ -24961,6 +25220,10 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   @override
   String get providerSponsorSeanAiDescription =>
       '免注册、免填密钥，打开就能直接试聊 20 次！官网包月不限次数畅聊，不用算额度；注册、每日签到还送大量免费额度。提供入梦、DeepSeek、Gemini、Claude 等热门模型，陪伴创作、日常畅聊都拿手。';
+
+  @override
+  String get providerSponsorLaysoAiDescription =>
+      '一个 API Key 畅享 Claude、GPT、Gemini、DeepSeek、Grok、Codex 等主流 AI 模型，完全兼容 OpenAI 接口。精选模型低至官方价格 1 折以下，按量计费，无需订阅，智能路由，轻松接入 Kelivo 等主流 AI 客户端。注册即送 1🍪，邀请好友注册，双方各得 1🍪，好友每次充值均可享受推广返佣，让 AI 使用更省钱，邀请好友持续赚收益！';
 
   @override
   String get providerSponsorX6AiDescription =>
@@ -39407,7 +39670,7 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get creationGeminiCountHelp =>
-      'Gemini 不保证按指定张数出图。可在「创作」页选择总张数，Kelivo 会逐张请求，结果放在同一组。';
+      'Gemini 一次可能返回多张图片。Kelivo 会全部保留，累计达到所选张数后停止请求。';
 
   @override
   String get creationReferenceLimit => '参考图';
@@ -40390,6 +40653,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get appUpdateWhatsNew => '看看更新了什么';
 
   @override
+  String get appUpdateNotesAction => '更新内容';
+
+  @override
   String appUpdateNotes(String version) {
     return 'Kelivo $version 更新内容';
   }
@@ -40824,7 +41090,8 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get appControlAskTitle => '先问你';
 
   @override
-  String get appControlAskBody => '删除、替换密钥、更换地址、配置本地 MCP 命令、设置定时任务及批量修改会请求批准。';
+  String get appControlAskBody =>
+      '删除、替换密钥、更换地址、配置本地 MCP 命令、设置定时任务、提高子任务运行上限及批量修改会请求批准。';
 
   @override
   String get appControlLimitsTitle => '权限范围之外';
@@ -40919,6 +41186,12 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get appControlUndoHistoryFailed => '改动已撤销，聊天记录未能保存这一步的最新状态。';
 
   @override
+  String get toolApprovalFullAccessScope => '主对话和所有子任务的待审批请求都会通过。';
+
+  @override
+  String get appControlSubagentLimit => '提高上限会影响所有助手，可能增加模型费用。';
+
+  @override
   String get subagentDelegation => '委派';
 
   @override
@@ -40975,12 +41248,25 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get subagentModelChoices => '可指定的模型';
 
   @override
-  String get subagentModelChoicesHelp => '主助手按你的要求从收藏里选';
+  String get subagentModelChoicesHelp =>
+      '主助手只能指定这里选中的模型。留空时，通用子代理跟随当前对话，其他助手使用各自的默认模型。';
 
   @override
   String subagentModelChoicesCount(int count) {
-    return '收藏的 $count 个';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '已选 $count 个',
+      zero: '未指定',
+    );
+    return '$_temp0';
   }
+
+  @override
+  String get modelSelectSheetClearSelection => '清空';
+
+  @override
+  String get modelSelectSheetSelected => '已选';
 
   @override
   String get subagentPlanning => '正在拆分任务';
@@ -45348,7 +45634,11 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get modelSpecFormMaxOutput => '最大輸出';
 
   @override
-  String get modelSpecFormPricingSection => '定價 / 1M';
+  String get modelSpecFormPricingSection => '定價';
+
+  @override
+  String get modelSpecFormPerRequestHint =>
+      '每次模型請求皆按相同單價計費。使用工具時，一則回覆可能需要多次請求。';
 
   @override
   String get modelSpecFormPricingInput => '輸入';
@@ -45478,6 +45768,119 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get providerDetailPageModelsTab => '模型';
 
   @override
+  String get providerDetailWebsite => '官網';
+
+  @override
+  String get providerDetailBuy => '購買';
+
+  @override
+  String get providerDetailEditName => '編輯名稱';
+
+  @override
+  String get providerDetailChangeAvatar => '更換頭像';
+
+  @override
+  String get providerDetailEnabled => '已啟用';
+
+  @override
+  String get providerDetailDisabled => '已停用';
+
+  @override
+  String get providerDetailBalanceOff => '未開啟';
+
+  @override
+  String get providerDetailBalanceFailed => '查詢失敗';
+
+  @override
+  String get providerDetailConnection => '連線';
+
+  @override
+  String get providerDetailInterface => '介面';
+
+  @override
+  String get providerDetailResponsesTitle => 'Response API';
+
+  @override
+  String get providerDetailResponsesHint => '改用 /responses 介面傳送請求';
+
+  @override
+  String get providerDetailCacheKeyHint => '附加 prompt_cache_key，需供應商支援';
+
+  @override
+  String get providerDetailVertexHint => '改用區域、專案 ID 與服務帳戶 JSON 認證';
+
+  @override
+  String get providerDetailClaudeCacheHint => '呼叫 Claude 時附加 cache_control';
+
+  @override
+  String get providerDetailMultiKeyHint => '多個 Key 依負載平衡策略輪換';
+
+  @override
+  String get providerDetailMoreHint => '上下文視窗、請求預算、網路代理、自訂請求、計價';
+
+  @override
+  String get providerDetailTestHeading => '連線測試';
+
+  @override
+  String get providerDetailUntested => '尚未測試';
+
+  @override
+  String get providerDetailTestHint => '發送一次最小請求，確認 Key 和位址可用';
+
+  @override
+  String get providerDetailAwaiting => '等待供應商回應';
+
+  @override
+  String get providerDetailTestFailed => '測試失敗';
+
+  @override
+  String get providerDetailModified => '設定已修改';
+
+  @override
+  String get providerDetailRetestHint => '變更後尚未測試';
+
+  @override
+  String get providerDetailTestModel => '測試模型';
+
+  @override
+  String get providerDetailRequestDetails => '請求詳情';
+
+  @override
+  String get providerDetailResponse => '回應';
+
+  @override
+  String get providerDetailSearch => '搜尋模型';
+
+  @override
+  String providerDetailMatches(int count) {
+    return '符合 $count 個';
+  }
+
+  @override
+  String providerDetailNoMatch(String query) {
+    return '沒有名稱包含「$query」的模型';
+  }
+
+  @override
+  String providerDetailEmptyHint(String provider) {
+    return '從 $provider 取得可用模型，或手動填寫模型 ID。';
+  }
+
+  @override
+  String get providerDetailManualAdd => '手動新增';
+
+  @override
+  String get providerDetailStream => '串流';
+
+  @override
+  String providerDetailRemoved(String model) {
+    return '已移除 $model';
+  }
+
+  @override
+  String get providerDetailRestored => '已還原';
+
+  @override
   String get providerDetailPageMore => '更多';
 
   @override
@@ -45505,6 +45908,10 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   @override
   String get providerSponsorSeanAiDescription =>
       '免註冊、免填金鑰，開啟即可直接試聊 20 次！官網包月不限次數暢聊，無需計算額度；註冊、每日簽到還送大量免費額度。提供入夢、DeepSeek、Gemini、Claude 等熱門模型，陪伴創作、日常暢聊都拿手。';
+
+  @override
+  String get providerSponsorLaysoAiDescription =>
+      '一組 API Key 即可暢享 Claude、GPT、Gemini、DeepSeek、Grok、Codex 等主流 AI 模型，完全相容於 OpenAI API，並透過智慧路由輕鬆接入 Kelivo 等主流 AI 用戶端。精選模型低至官方價格 1 折以下，按用量計費，無需訂閱。註冊即送 1🍪；好友透過你的邀請註冊，雙方各得 1🍪，且好友每次儲值你都能獲得推廣佣金。';
 
   @override
   String get providerSponsorX6AiDescription =>
@@ -60025,7 +60432,7 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get creationGeminiCountHelp =>
-      'Gemini 不一定會依照指定張數產生圖片。可在「創作」頁選擇總張數，Kelivo 會逐張請求，並將結果放在同一組。';
+      'Gemini 一次可能回傳多張圖片。Kelivo 會全部保留，累計達到所選張數後停止請求。';
 
   @override
   String get creationReferenceLimit => '參考圖';
@@ -61019,6 +61426,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get appUpdateWhatsNew => '看看更新了什麼';
 
   @override
+  String get appUpdateNotesAction => '更新內容';
+
+  @override
   String appUpdateNotes(String version) {
     return 'Kelivo $version 更新內容';
   }
@@ -61468,7 +61878,8 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get appControlAskTitle => '先問你';
 
   @override
-  String get appControlAskBody => '刪除、替換密鑰、更換位址、設定本機 MCP 命令、設定排程任務及批次修改會請求批准。';
+  String get appControlAskBody =>
+      '刪除、替換金鑰、更換位址、設定本機 MCP 命令、設定排程任務、提高子任務執行上限及批次修改會請求核准。';
 
   @override
   String get appControlLimitsTitle => '權限範圍之外';
@@ -61568,6 +61979,12 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get appControlUndoHistoryFailed => '已復原變更，但聊天無法儲存更新後的步驟。';
 
   @override
+  String get toolApprovalFullAccessScope => '主對話和所有子任務的待審批請求都會通過。';
+
+  @override
+  String get appControlSubagentLimit => '提高上限會影響所有助手，可能增加模型費用。';
+
+  @override
   String get subagentDelegation => '委派';
 
   @override
@@ -61604,7 +62021,7 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get subagentDescriptionHint => '這個助理適合處理哪些任務？';
 
   @override
-  String get subagentRunSettings => '所有助理的執行設定';
+  String get subagentRunSettings => '所有助手共用的執行設定';
 
   @override
   String subagentGroupWorking(int count) {
@@ -61629,17 +62046,25 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get subagentModelChoices => '可指定的模型';
 
   @override
-  String get subagentModelChoicesHelp => '主助手會依你的要求從收藏中選擇';
+  String get subagentModelChoicesHelp =>
+      '主助手只能指定這裡選取的模型。留空時，通用子代理跟隨目前對話，其他助手則使用各自的預設模型。';
 
   @override
   String subagentModelChoicesCount(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '收藏的 $count 個',
+      other: '已選 $count 個',
+      zero: '未指定',
     );
     return '$_temp0';
   }
+
+  @override
+  String get modelSelectSheetClearSelection => '清空';
+
+  @override
+  String get modelSelectSheetSelected => '已選';
 
   @override
   String get subagentPlanning => '正在拆分任務';

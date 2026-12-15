@@ -822,6 +822,7 @@ class MessageGenerationService {
     var requestRevision = currentConversation == null
         ? null
         : chatService.contextRevision(currentConversation.id);
+    final assistants = contextProvider.read<AssistantProvider?>();
     final instructions = contextProvider.read<InstructionInjectionProvider?>();
     final worldBooks = contextProvider.read<WorldBookProvider?>();
     await instructions?.initialize();
@@ -832,6 +833,7 @@ class MessageGenerationService {
       providerKey: providerKey,
       modelId: modelId,
       assistant: assistant,
+      assistants: assistants,
       assistantId: assistantId,
       instructions: instructions,
       worldBooks: worldBooks,

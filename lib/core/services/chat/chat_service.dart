@@ -586,6 +586,7 @@ class ChatService extends ChangeNotifier {
         this,
         capture: _captureTemporaryReferences,
         active: () => hasTransientGeneration,
+        sessionIds: () => _draftConversations.keys,
       );
       notifyListeners();
       if (safeLaunch) return;
@@ -3706,6 +3707,12 @@ class ChatService extends ChangeNotifier {
     }
     final now = DateTime.now();
     if (!_draftConversations.containsKey(id)) {
+      // A read-only timeline can still be showing an unsaved legacy clear.
+      // Its timestamp comes from updatedAt, which the rename will replace.
+      if (conversation.truncateIndex >= 0) {
+        await _repo.readContextOperations(id);
+        conversation.truncateIndex = -1;
+      }
       final renamed = await _repo.updateConversationTitle(
         id,
         normalizedTitle,
