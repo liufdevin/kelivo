@@ -68,7 +68,6 @@ import 'core/services/memory/memory_repository.dart';
 import 'core/providers/s3_backup_provider.dart';
 import 'core/providers/backup_reminder_provider.dart';
 import 'core/providers/hotkey_provider.dart';
-import 'features/music/providers/music_feature_provider.dart';
 import 'core/providers/workspace_provider.dart';
 import 'core/services/workspace/workspace_binding_actions.dart';
 import 'core/providers/environment_provider.dart';
@@ -1196,7 +1195,6 @@ class MyApp extends StatelessWidget {
         ),
         // Desktop hotkeys provider
         ChangeNotifierProvider(create: (_) => HotkeyProvider()),
-        ChangeNotifierProvider(create: (_) => MusicFeatureProvider()),
         ChangeNotifierProvider(
           create: (ctx) => BackupProvider(
             chatService: ctx.read<ChatService>(),

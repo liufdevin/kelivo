@@ -1950,8 +1950,6 @@ class _HomePageState extends State<HomePage>
       onResendMessage: (message) => _controller.regenerateAtMessage(message),
       onTranslateMessage: (message) => _controller.translateMessage(message),
       onEditMessage: (message) => _controller.editMessage(message),
-      onContinueImageGeneration: (message) =>
-          _controller.continueImageGeneration(message),
       onDeleteMessage: _controller.deleteMessageVersions,
       onForkConversation: _controller.isTemporaryConversation
           ? null

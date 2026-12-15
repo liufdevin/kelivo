@@ -724,14 +724,9 @@ class _ProvidersPageState extends State<ProvidersPage> {
 
     // 尽可能复用 ProviderDetailPage 删除前的清理逻辑：清理引用该 provider 的助手模型选择
     for (final assistant in assistantProvider.assistants) {
-      final clearChat = keysToDelete.contains(assistant.chatModelProvider);
-      final clearImage = keysToDelete.contains(assistant.imageModelProvider);
-      if (clearChat || clearImage) {
+      if (keysToDelete.contains(assistant.chatModelProvider)) {
         await assistantProvider.updateAssistant(
-          assistant.copyWith(
-            clearChatModel: clearChat,
-            clearImageModel: clearImage,
-          ),
+          assistant.copyWith(clearChatModel: true),
         );
       }
     }

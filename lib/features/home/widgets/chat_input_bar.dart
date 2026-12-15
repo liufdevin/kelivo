@@ -1010,7 +1010,6 @@ class _ChatInputBarState extends State<ChatInputBar>
   final _documentChecks = <String, _DocumentCheck>{};
   bool _checkingDocuments = false;
   final Map<LogicalKeyboardKey, Timer?> _repeatTimers = {};
-  bool _imageGenerationMode = false;
   static const Duration _repeatInitialDelay = Duration(milliseconds: 300);
   static const Duration _repeatPeriod = Duration(milliseconds: 35);
   // Anchor for the responsive overflow menu on the left action bar
@@ -1481,7 +1480,6 @@ class _ChatInputBarState extends State<ChatInputBar>
       _docs
         ..clear()
         ..addAll(input.documents);
-      _imageGenerationMode = input.generateImage;
       _syncDocumentChecks(reset: true);
     });
   }
@@ -2520,7 +2518,6 @@ class _ChatInputBarState extends State<ChatInputBar>
                 text: text,
                 imagePaths: submittedImages.map((image) => image.path).toList(),
                 documents: List<DocumentAttachment>.of(submittedDocuments),
-                generateImage: _imageGenerationMode,
                 draftSubmission: draftSubmission,
                 uiContext: submittedDraft.uiContext,
                 quotes: submittedDraft.quotes,

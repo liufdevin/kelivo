@@ -467,7 +467,13 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
     if (confirm == true) {
       // Clear assistant-level model selections that reference this provider
       try {
-        await _clearAssistantModels(assistantProvider, widget.keyName);
+        for (final a in assistantProvider.assistants) {
+          if (a.chatModelProvider == widget.keyName) {
+            await assistantProvider.updateAssistant(
+              a.copyWith(clearChatModel: true),
+            );
+          }
+        }
         // Conversations can pin a model too.
         await chatService.clearConversationModelOverrides(
           providerKey: widget.keyName,
@@ -1329,7 +1335,13 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
       await settings.clearSelectionsForProvider(widget.keyName);
       // Also clear assistant-level model selections referencing this provider
       try {
-        await _clearAssistantModels(assistantProvider, widget.keyName);
+        for (final a in assistantProvider.assistants) {
+          if (a.chatModelProvider == widget.keyName) {
+            await assistantProvider.updateAssistant(
+              a.copyWith(clearChatModel: true),
+            );
+          }
+        }
         // Conversations can pin a model too.
         await chatService.clearConversationModelOverrides(
           providerKey: widget.keyName,
@@ -2080,29 +2092,6 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
     };
   }
 
-  Future<void> _clearAssistantModels(
-    AssistantProvider assistantProvider,
-    String providerKey, {
-    Set<String>? modelIds,
-  }) async {
-    for (final assistant in assistantProvider.assistants) {
-      final clearChat =
-          assistant.chatModelProvider == providerKey &&
-          (modelIds == null || modelIds.contains(assistant.chatModelId));
-      final clearImage =
-          assistant.imageModelProvider == providerKey &&
-          (modelIds == null || modelIds.contains(assistant.imageModelId));
-      if (clearChat || clearImage) {
-        await assistantProvider.updateAssistant(
-          assistant.copyWith(
-            clearChatModel: clearChat,
-            clearImageModel: clearImage,
-          ),
-        );
-      }
-    }
-  }
-
   Future<void> _clearAssistantSelectionsForModels(
     String providerKey,
     Set<String> modelIds,
@@ -2111,11 +2100,15 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
   ) async {
     if (modelIds.isEmpty) return;
     try {
-      await _clearAssistantModels(
-        assistantProvider,
-        providerKey,
-        modelIds: modelIds,
-      );
+      for (final assistant in assistantProvider.assistants) {
+        if (assistant.chatModelProvider == providerKey &&
+            assistant.chatModelId != null &&
+            modelIds.contains(assistant.chatModelId)) {
+          await assistantProvider.updateAssistant(
+            assistant.copyWith(clearChatModel: true),
+          );
+        }
+      }
       // Conversations can pin a model too.
       for (final modelId in modelIds) {
         await chatService.clearConversationModelOverrides(

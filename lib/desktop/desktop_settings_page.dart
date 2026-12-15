@@ -84,7 +84,6 @@ import '../features/settings/widgets/text_attachment_limit_row.dart';
 import '../shared/widgets/snackbar.dart';
 import 'setting/default_model_pane.dart';
 import 'setting/search_services_pane.dart';
-import '../features/image_generation/pages/image_generation_page.dart';
 import 'setting/tool_schemas_pane.dart';
 import 'setting/mcp_pane.dart';
 import 'setting/workspace_pane.dart';
@@ -102,7 +101,6 @@ import 'setting/network_proxy_pane.dart';
 import 'setting/auto_retry_pane.dart';
 import 'setting/about_pane.dart';
 import 'setting/stats_pane.dart';
-import '../features/music/pages/music_page.dart';
 import 'setting/token_usage_settings.dart';
 import 'package:system_fonts/system_fonts.dart';
 import 'package:flutter/gestures.dart';
@@ -144,7 +142,6 @@ enum _SettingsMenuItem {
   providers,
   defaultModel,
   search,
-  imageGeneration,
   toolSchemas,
   mcp,
   workspace,
@@ -154,7 +151,6 @@ enum _SettingsMenuItem {
   worldBook,
   memory,
   tts,
-  music,
   networkProxy,
   backup,
   scheduledTasks,
@@ -362,11 +358,6 @@ class _DesktopSettingsPageState extends State<DesktopSettingsPage> {
                       return const DesktopSearchServicesPane(
                         key: ValueKey('search'),
                       );
-                    case _SettingsMenuItem.imageGeneration:
-                      return const ImageGenerationPage(
-                        key: ValueKey('imageGeneration'),
-                        embedded: true,
-                      );
                     case _SettingsMenuItem.toolSchemas:
                       return DesktopToolSchemasPane(
                         key: ValueKey(('toolSchemas', _searchNavigation)),
@@ -417,11 +408,6 @@ class _DesktopSettingsPageState extends State<DesktopSettingsPage> {
                       return const DesktopTtsServicesPane(key: ValueKey('tts'));
                     case _SettingsMenuItem.stats:
                       return const DesktopStatsPane(key: ValueKey('stats'));
-                    case _SettingsMenuItem.music:
-                      return const MusicPage(
-                        key: ValueKey('music'),
-                        embedded: true,
-                      );
                     case _SettingsMenuItem.about:
                       return const DesktopAboutPane(key: ValueKey('about'));
                   }
@@ -472,11 +458,6 @@ class _SettingsMenu extends StatelessWidget {
         l10n.settingsPageDefaultModel,
       ),
       (_SettingsMenuItem.search, lucide.Lucide.Earth, l10n.settingsPageSearch),
-      (
-        _SettingsMenuItem.imageGeneration,
-        lucide.Lucide.Image,
-        l10n.settingsPageImageGeneration,
-      ),
       (_SettingsMenuItem.mcp, lucide.Lucide.Terminal, l10n.settingsPageMcp),
       (
         _SettingsMenuItem.workspace,
@@ -505,11 +486,6 @@ class _SettingsMenu extends StatelessWidget {
       ),
       (_SettingsMenuItem.memory, lucide.Lucide.Brain, l10n.settingsPageMemory),
       (_SettingsMenuItem.tts, lucide.Lucide.Volume2, l10n.settingsPageTts),
-      (
-        _SettingsMenuItem.music,
-        lucide.Lucide.AudioWaveform,
-        l10n.settingsPageMusic,
-      ),
       (
         _SettingsMenuItem.networkProxy,
         lucide.Lucide.EthernetPort,

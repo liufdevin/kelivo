@@ -773,7 +773,6 @@ class HomeViewModel extends ChangeNotifier {
       quotes: input.quotes,
       imagePaths: List<String>.of(input.imagePaths),
       documents: List<DocumentAttachment>.of(input.documents),
-      generateImage: input.generateImage,
       uiContext: input.uiContext,
       draftSubmission: input.draftSubmission,
     );

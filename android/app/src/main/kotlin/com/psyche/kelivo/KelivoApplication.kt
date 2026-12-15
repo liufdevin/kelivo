@@ -1,7 +1,6 @@
 package com.psyche.kelivo
 
 import android.app.Application
-import com.ryanheise.audioservice.AudioServicePlugin
 import android.os.Build
 import com.psyche.kelivo.background.BackgroundRuntime
 import com.psyche.kelivo.workspace.WorkspacePlugin
@@ -13,14 +12,6 @@ import io.flutter.embedding.engine.dart.DartExecutor
 
 /** One Dart isolate and database owner per process, independent of its UI. */
 class KelivoApplication : Application() {
-    override fun onCreate() {
-        super.onCreate()
-        // AudioService can start without an Activity (e.g. a headset button).
-        // All entry points must use our process-owned engine, and stopping
-        // audio must not destroy the chat/database or background task isolate.
-        AudioServicePlugin.setFlutterEngineProvider { engine }
-    }
-
     val safeLaunch = SafeLaunchShortcut()
     val backgroundRuntime by lazy { BackgroundRuntime(this) }
     val scheduledTasks by lazy { ScheduledTasks(this) }

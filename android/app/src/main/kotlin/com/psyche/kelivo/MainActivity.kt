@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.content.Intent
-import com.ryanheise.audioservice.AudioServiceActivity
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -30,7 +29,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.Locale
 
-class MainActivity : AudioServiceActivity() {
+class MainActivity : FlutterActivity() {
     private val kelivo get() = application as KelivoApplication
     private var reusedEngine = false
     private var resumedSinceStart = false

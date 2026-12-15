@@ -40,12 +40,10 @@ import '../../../core/models/chat_input_data.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/models/message_part.dart';
 import '../../../utils/app_directories.dart';
-import '../../../utils/markdown_media_sanitizer.dart';
 import '../../../utils/utf16_safe_cut.dart';
 import '../../../utils/sandbox_path_resolver.dart';
 import '../../../core/models/conversation.dart';
 import '../../../core/providers/assistant_provider.dart';
-import '../../../core/providers/model_provider.dart';
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/models/reasoning_request.dart';
 import '../../../core/services/api/chat_api_service.dart';
@@ -58,7 +56,6 @@ import '../../../core/services/api/stream/stream_chunk.dart';
 import '../../../core/services/api/stream/stream_chunk_handler.dart';
 import '../../../core/services/api/tool_call_cancellation.dart';
 import '../../../core/services/chat/chat_service.dart';
-import '../../../core/services/openai_image_service.dart';
 import '../../../core/services/app_exit_flush.dart';
 import '../../../core/services/mobile_background.dart';
 import '../../../core/services/logging/flutter_logger.dart';
@@ -1093,48 +1090,8 @@ class ChatActions {
     return generationController.isReasoningModel(providerKey, modelId);
   }
 
-  bool _isDirectOpenAIImageModel(
-    SettingsProvider settings, {
-    required String providerKey,
-    required String modelId,
-  }) {
-    final cfg = settings.getProviderConfig(providerKey);
-    if (ProviderConfig.classify(providerKey, explicitType: cfg.providerType) !=
-        ProviderKind.openai) {
-      return false;
-    }
-    final info = effectiveModelInfoForChat(
-      settings,
-      providerKey: providerKey,
-      modelId: modelId,
-    );
-    final idLooksLikeImage =
-        info.id.toLowerCase().contains('image') ||
-        modelId.toLowerCase().contains('image');
-    return idLooksLikeImage && info.output.contains(Modality.image);
-  }
-
-  @visibleForTesting
-  static ModelSpec effectiveModelInfoForChat(
-    SettingsProvider settings, {
-    required String providerKey,
-    required String modelId,
-  }) {
-    final cfg = settings.getProviderConfig(providerKey);
-    return ModelSpecResolver.instance.spec(cfg, modelId);
-  }
-
-  @visibleForTesting
-  static bool supportsImageInputForChat(
-    SettingsProvider settings, {
-    required String providerKey,
-    required String modelId,
-  }) {
-    return effectiveModelInfoForChat(
-      settings,
-      providerKey: providerKey,
-      modelId: modelId,
-    ).input.contains(Modality.image);
+  bool _isReasoningEnabled(ReasoningRequest request) {
+    return messageGenerationService.isReasoningEnabled(request);
   }
 
   @visibleForTesting
@@ -1143,56 +1100,10 @@ class ChatActions {
     required SettingsProvider settings,
     required String providerKey,
     required String modelId,
-    required bool useDirectImageApi,
   }) {
-    if (input.imagePaths.isEmpty || useDirectImageApi) return false;
-    final ocrActive =
-        settings.ocrEnabled &&
-        settings.ocrModelProvider != null &&
-        settings.ocrModelId != null;
-    if (ocrActive) return false;
-    return !supportsImageInputForChat(
-      settings,
-      providerKey: providerKey,
-      modelId: modelId,
-    );
-  }
-
-  @visibleForTesting
-  static String? imageGenerationPromptFromText(String text) {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return null;
-    final lower = trimmed.toLowerCase();
-    const commands = <String>[
-      '/image',
-      '/img',
-      '/draw',
-      '/生图',
-      '/画图',
-      '生图',
-      '画图',
-      '生成图片',
-    ];
-    for (final command in commands) {
-      final commandLower = command.toLowerCase();
-      if (lower == commandLower) return '';
-      if (lower.startsWith(commandLower)) {
-        final next = trimmed.substring(command.length);
-        if (next.isEmpty) return '';
-        if (next.startsWith(' ') ||
-            next.startsWith('\n') ||
-            next.startsWith('\t') ||
-            next.startsWith(':') ||
-            next.startsWith('：')) {
-          return next.replaceFirst(RegExp(r'^[\s:：]+'), '').trim();
-        }
-      }
-    }
-    return null;
-  }
-
-  bool _isReasoningEnabled(ReasoningRequest request) {
-    return messageGenerationService.isReasoningEnabled(request);
+    if (input.imagePaths.isEmpty || settings.ocrActive) return false;
+    final config = settings.getProviderConfig(providerKey);
+    return !ModelSpecResolver.instance.spec(config, modelId).supportsImageInput;
   }
 
   ReasoningRequest _selectedReasoning({
@@ -1600,7 +1511,6 @@ class ChatActions {
     if (input.isEmpty) {
       return ChatActionResult.error('empty_input');
     }
-    final content = input.text.trim();
 
     final settings = contextProvider.read<SettingsProvider>();
     final assistantProvider = contextProvider.read<AssistantProvider>();
@@ -1629,50 +1539,14 @@ class ChatActions {
     if (modelConfig.providerKey == null || modelConfig.modelId == null) {
       return ChatActionResult.noModel();
     }
-    final requestedImagePrompt = input.generateImage
-        ? content
-        : imageGenerationPromptFromText(content);
-    var providerKey = modelConfig.providerKey!;
-    var modelId = modelConfig.modelId!;
-    var useDirectImageApi = _isDirectOpenAIImageModel(
-      settings,
-      providerKey: providerKey,
-      modelId: modelId,
-    );
-    if (requestedImagePrompt != null &&
-        assistant?.imageModelProvider != null &&
-        assistant?.imageModelId != null) {
-      providerKey = assistant!.imageModelProvider!;
-      modelId = assistant.imageModelId!;
-      useDirectImageApi = _isDirectOpenAIImageModel(
-        settings,
-        providerKey: providerKey,
-        modelId: modelId,
-      );
-    }
-
-    if (requestedImagePrompt != null && requestedImagePrompt.isEmpty) {
-      return ChatActionResult.error('image_generation_prompt_required');
-    }
-
-    if (requestedImagePrompt != null && !useDirectImageApi) {
-      return ChatActionResult.error(
-        assistant?.imageModelProvider == null || assistant?.imageModelId == null
-            ? 'image_generation_model_required'
-            : 'image_generation_model_unsupported',
-      );
-    }
-
-    if (useDirectImageApi && content.isEmpty) {
-      return ChatActionResult.error('image_generation_prompt_required');
-    }
+    final providerKey = modelConfig.providerKey!;
+    final modelId = modelConfig.modelId!;
 
     if (shouldRejectImageInputForModel(
       input: input,
       settings: settings,
       providerKey: providerKey,
       modelId: modelId,
-      useDirectImageApi: useDirectImageApi,
     )) {
       return ChatActionResult.error('image_attachment_unsupported');
     }
@@ -1805,8 +1679,6 @@ class ChatActions {
           generationRunId: generationRunId,
           approvalService: approvalService,
           askUserService: askUserService,
-          useDirectImageApi: useDirectImageApi,
-          imagePrompt: requestedImagePrompt ?? content,
         ),
       ),
     );
@@ -1833,8 +1705,6 @@ class ChatActions {
     required String? generationRunId,
     required ToolApprovalService? approvalService,
     required AskUserInteractionService? askUserService,
-    required bool useDirectImageApi,
-    required String imagePrompt,
   }) async {
     // Nothing awaits this future, so every failure has to be caught here.
     try {
@@ -1929,15 +1799,7 @@ class ChatActions {
       if (!_activeAssistantMessages.isActive(assistantMessage)) {
         return;
       }
-      if (useDirectImageApi) {
-        await _executeDirectOpenAIImageGeneration(
-          ctx,
-          prompt: imagePrompt,
-          imagePaths: userImagePaths,
-        );
-      } else {
-        await _executeGeneration(ctx);
-      }
+      await _executeGeneration(ctx);
     } catch (e) {
       if (!_activeAssistantMessages.isActive(assistantMessage)) return;
       await handleSendGenerationFailure(
@@ -2211,14 +2073,8 @@ class ChatActions {
     if (modelConfig.providerKey == null || modelConfig.modelId == null) {
       return ChatActionResult.noModel();
     }
-    var providerKey = modelConfig.providerKey!;
-    var modelId = modelConfig.modelId!;
-
-    final projectedMessages = ChatActions.projectMessagesForRegenerationContext(
-      messages: completeMessages,
-      lastKeep: versioning.lastKeep,
-      targetGroupId: versioning.targetGroupId,
-    );
+    final providerKey = modelConfig.providerKey!;
+    final modelId = modelConfig.modelId!;
 
     if (shouldPhysicallyRemoveRegenerationTail(
       deleteTrailingEnabled: truncateFuture,
@@ -2236,41 +2092,6 @@ class ChatActions {
         viewModel.restoreMessageUiState();
         onMessagesChanged?.call();
       }
-    }
-
-    final lastUserPrompt = _latestUserPromptText(
-      messageGenerationService.messageBuilderService.buildApiMessages(
-        messages: projectedMessages,
-        versionSelections: _versionSelections,
-        currentConversation: conversation,
-      ),
-    );
-    final requestedImagePrompt = imageGenerationPromptFromText(lastUserPrompt);
-    var useDirectImageApi = _isDirectOpenAIImageModel(
-      settings,
-      providerKey: providerKey,
-      modelId: modelId,
-    );
-    if (requestedImagePrompt != null &&
-        assistant?.imageModelProvider != null &&
-        assistant?.imageModelId != null) {
-      providerKey = assistant!.imageModelProvider!;
-      modelId = assistant.imageModelId!;
-      useDirectImageApi = _isDirectOpenAIImageModel(
-        settings,
-        providerKey: providerKey,
-        modelId: modelId,
-      );
-    }
-    if (requestedImagePrompt != null && requestedImagePrompt.isEmpty) {
-      return ChatActionResult.error('image_generation_prompt_required');
-    }
-    if (requestedImagePrompt != null && !useDirectImageApi) {
-      return ChatActionResult.error(
-        assistant?.imageModelProvider == null || assistant?.imageModelId == null
-            ? 'image_generation_model_required'
-            : 'image_generation_model_unsupported',
-      );
     }
 
     late final ({ChatMessage assistantMessage, String? runId}) begin;
@@ -2427,17 +2248,7 @@ class ChatActions {
             generationRunId: begin.runId,
           );
         }
-        if (useDirectImageApi) {
-          await _executeDirectOpenAIImageGeneration(
-            ctx,
-            prompt:
-                requestedImagePrompt ??
-                _latestUserPromptText(prepared.apiMessages),
-            imagePaths: userImagePaths,
-          );
-        } else {
-          await _executeGeneration(ctx);
-        }
+        await _executeGeneration(ctx);
         return ChatActionResult.success(
           assistantMessage,
           generationRunId: begin.runId,
@@ -3715,127 +3526,6 @@ class ChatActions {
     } catch (e) {
       await _handleStreamError(e, state);
     }
-  }
-
-  Future<void> _executeDirectOpenAIImageGeneration(
-    stream_ctrl.GenerationContext ctx, {
-    required String prompt,
-    required List<String> imagePaths,
-  }) async {
-    final messageId = ctx.assistantMessage.id;
-    final conversationId = ctx.assistantMessage.conversationId;
-    final startedAt = DateTime.now();
-    streamController.markStreamingStarted(messageId);
-
-    try {
-      final cleanPrompt = prompt.trim();
-      if (cleanPrompt.isEmpty) {
-        throw const OpenAIImageServiceException('missing_prompt');
-      }
-      final result = imagePaths.isNotEmpty
-          ? await OpenAIImageService.edit(
-              config: ctx.config,
-              prompt: cleanPrompt,
-              imagePaths: imagePaths,
-              model: ctx.modelId,
-            )
-          : await OpenAIImageService.generate(
-              config: ctx.config,
-              prompt: cleanPrompt,
-              model: ctx.modelId,
-            );
-
-      final stillStreaming = _messages.any(
-        (m) => m.id == messageId && m.isStreaming,
-      );
-      if (!stillStreaming) return;
-
-      final content = result.imagePaths.map((path) => '\n![]($path)\n').join();
-      final durationMs = DateTime.now().difference(startedAt).inMilliseconds;
-
-      streamController.markStreamingEnded(messageId);
-      streamController.cleanupTimers(messageId);
-      streamController.streamingContentNotifier.updateContent(
-        messageId,
-        content,
-        0,
-        durationMs: durationMs,
-      );
-
-      final sanitizedContent =
-          await MarkdownMediaSanitizer.replaceInlineBase64Images(content);
-      await chatService.updateMessage(
-        messageId,
-        content: sanitizedContent,
-        isStreaming: false,
-        durationMs: durationMs,
-      );
-
-      final index = _messages.indexWhere((m) => m.id == messageId);
-      if (index != -1) {
-        _messages[index] = _messages[index].copyWith(
-          content: sanitizedContent,
-          isStreaming: false,
-          durationMs: durationMs,
-        );
-        onMessagesChanged?.call();
-      }
-      streamController.removeStreamingNotifier(messageId);
-      _setConversationLoading(conversationId, false);
-
-      if (ctx.generateTitleOnFinish) {
-        onMaybeGenerateTitle?.call(conversationId);
-      }
-      onMaybeGenerateSummary?.call(conversationId);
-      onStreamFinished?.call(conversationId);
-    } catch (e) {
-      final error = e is OpenAIImageServiceException ? e.message : e.toString();
-      await _finishDirectOpenAIImageGenerationWithError(ctx, error: error);
-    }
-  }
-
-  Future<void> _finishDirectOpenAIImageGenerationWithError(
-    stream_ctrl.GenerationContext ctx, {
-    required String error,
-  }) async {
-    final messageId = ctx.assistantMessage.id;
-    final conversationId = ctx.assistantMessage.conversationId;
-    streamController.markStreamingEnded(messageId);
-    streamController.cleanupTimers(messageId);
-    await chatService.updateMessage(
-      messageId,
-      content: error,
-      isStreaming: false,
-    );
-    final index = _messages.indexWhere((m) => m.id == messageId);
-    if (index != -1) {
-      _messages[index] = _messages[index].copyWith(
-        content: error,
-        isStreaming: false,
-      );
-      onMessagesChanged?.call();
-    }
-    streamController.removeStreamingNotifier(messageId);
-    _setConversationLoading(conversationId, false);
-    onStreamError?.call(error);
-    onStreamFinished?.call(conversationId);
-  }
-
-  String _latestUserPromptText(List<Map<String, dynamic>> apiMessages) {
-    for (var i = apiMessages.length - 1; i >= 0; i--) {
-      final message = apiMessages[i];
-      if ((message['role'] ?? '').toString() != 'user') continue;
-      final raw = (message['content'] ?? '').toString();
-      return _stripAttachmentMarkers(raw);
-    }
-    return '';
-  }
-
-  String _stripAttachmentMarkers(String raw) {
-    return raw
-        .replaceAll(RegExp(r'\n?\[image:[^\]]+\]'), '')
-        .replaceAll(RegExp(r'\n?\[file:[^\]]+\]'), '')
-        .trim();
   }
 
   // ============================================================================

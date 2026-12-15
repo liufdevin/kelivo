@@ -52,7 +52,6 @@ typedef OnRegenerateMessage = void Function(ChatMessage message);
 typedef OnResendMessage = void Function(ChatMessage message);
 typedef OnTranslateMessage = void Function(ChatMessage message);
 typedef OnEditMessage = void Function(ChatMessage message);
-typedef OnContinueImageGeneration = void Function(ChatMessage message);
 typedef OnDeleteMessage =
     Future<void> Function(ChatMessage message, MessageVersionDeleteScope scope);
 typedef OnForkConversation = Future<void> Function(ChatMessage message);
@@ -231,7 +230,6 @@ class MessageListView extends StatefulWidget {
     this.onResendMessage,
     this.onTranslateMessage,
     this.onEditMessage,
-    this.onContinueImageGeneration,
     this.onDeleteMessage,
     this.onForkConversation,
     this.onToggleFavorite,
@@ -340,7 +338,6 @@ class MessageListView extends StatefulWidget {
   final OnResendMessage? onResendMessage;
   final OnTranslateMessage? onTranslateMessage;
   final OnEditMessage? onEditMessage;
-  final OnContinueImageGeneration? onContinueImageGeneration;
   final OnDeleteMessage? onDeleteMessage;
   final OnForkConversation? onForkConversation;
 
@@ -2872,9 +2869,6 @@ class _MessageListViewState extends State<MessageListView> {
           : null,
       onEdit: (message.role == 'assistant' || message.role == 'user')
           ? () => widget.onEditMessage?.call(message)
-          : null,
-      onContinueImageGeneration: message.role == 'assistant'
-          ? (message) => widget.onContinueImageGeneration?.call(message)
           : null,
       onDelete: message.role == 'user'
           ? () => widget.onDeleteMessage?.call(

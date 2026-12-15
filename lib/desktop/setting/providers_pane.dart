@@ -341,14 +341,9 @@ class _DesktopProvidersBodyState extends State<_DesktopProvidersBody> {
               if (ok != true) return;
               try {
                 for (final assistant in ap.assistants) {
-                  final clearChat = assistant.chatModelProvider == item.key;
-                  final clearImage = assistant.imageModelProvider == item.key;
-                  if (clearChat || clearImage) {
+                  if (assistant.chatModelProvider == item.key) {
                     await ap.updateAssistant(
-                      assistant.copyWith(
-                        clearChatModel: clearChat,
-                        clearImageModel: clearImage,
-                      ),
+                      assistant.copyWith(clearChatModel: true),
                     );
                   }
                 }
@@ -2384,16 +2379,9 @@ class _DesktopProviderDetailPaneState extends State<DesktopProviderDetailPane> {
                     await sp.clearSelectionsForProvider(widget.providerKey);
                     try {
                       for (final a in ap.assistants) {
-                        final clearChat =
-                            a.chatModelProvider == widget.providerKey;
-                        final clearImage =
-                            a.imageModelProvider == widget.providerKey;
-                        if (clearChat || clearImage) {
+                        if (a.chatModelProvider == widget.providerKey) {
                           await ap.updateAssistant(
-                            a.copyWith(
-                              clearChatModel: clearChat,
-                              clearImageModel: clearImage,
-                            ),
+                            a.copyWith(clearChatModel: true),
                           );
                         }
                       }
@@ -7413,18 +7401,10 @@ class _ModelRow extends StatelessWidget {
                         await sp.clearSelectionsForModel(providerKey, modelId);
                         try {
                           for (final a in ap.assistants) {
-                            final clearChat =
-                                a.chatModelProvider == providerKey &&
-                                a.chatModelId == modelId;
-                            final clearImage =
-                                a.imageModelProvider == providerKey &&
-                                a.imageModelId == modelId;
-                            if (clearChat || clearImage) {
+                            if (a.chatModelProvider == providerKey &&
+                                a.chatModelId == modelId) {
                               await ap.updateAssistant(
-                                a.copyWith(
-                                  clearChatModel: clearChat,
-                                  clearImageModel: clearImage,
-                                ),
+                                a.copyWith(clearChatModel: true),
                               );
                             }
                           }

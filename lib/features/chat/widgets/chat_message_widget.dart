@@ -81,7 +81,6 @@ import '../../../utils/utf16_safe_cut.dart';
 import '../../../shared/widgets/avatar_image.dart';
 import '../../../utils/unicode_sanitizer.dart';
 import '../../../utils/assistant_regex.dart';
-import '../../../utils/chat_image_markdown.dart';
 import '../../../utils/protected_text.dart';
 import '../../../utils/source_text_map.dart';
 import '../../../core/models/assistant.dart';
@@ -1426,7 +1425,6 @@ class ChatMessageWidget extends StatefulWidget {
   final VoidCallback? onTranslate;
   final VoidCallback? onSpeak;
   final VoidCallback? onMore;
-  final void Function(ChatMessage message)? onContinueImageGeneration;
 
   /// Stars or unstars this reply; null where a reply cannot be starred.
   final VoidCallback? onToggleFavorite;
@@ -1503,7 +1501,6 @@ class ChatMessageWidget extends StatefulWidget {
     this.onTranslate,
     this.onSpeak,
     this.onMore,
-    this.onContinueImageGeneration,
     this.onToggleFavorite,
     this.onEdit,
     this.onDelete,
@@ -3619,9 +3616,6 @@ class _ChatMessageWidgetState extends State<ChatMessageWidget> {
       _resolveModelDisplayName,
     );
     final assistant = _assistantForMessage();
-    final editableImagePaths = ChatImageMarkdown.extractEditableImagePaths(
-      widget.message.content,
-    );
 
     final parsedInlineThinking = _legacyInlineThinkingFor(widget);
     final extractedThinking = parsedInlineThinking.thinkingTexts.join('\n\n');
@@ -4363,35 +4357,13 @@ class _ChatMessageWidgetState extends State<ChatMessageWidget> {
                             runSpacing: 4,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              if (editableImagePaths.isNotEmpty &&
-                                  widget.onContinueImageGeneration != null)
-                                SizedBox(
-                                  width: 28,
-                                  height: 28,
-                                  child: Center(
-                                    child: IosIconButton(
-                                      size: 16,
-                                      padding: const EdgeInsets.all(4),
-                                      icon: Lucide.Wand2,
-                                      semanticLabel: l10n
-                                          .chatMessageWidgetContinueImageGeneration,
-                                      color: cs.onSurface.withValues(
-                                        alpha: 0.9,
-                                      ),
-                                      onTap: () =>
-                                          widget.onContinueImageGeneration!(
-                                            widget.message,
-                                          ),
-                                    ),
-                                  ),
-                                ),
                               SizedBox(
                                 width: 28,
                                 height: 28,
                                 child: Center(
                                   child: IosIconButton(
-                                    padding: EdgeInsets.all(4),
                                     size: 16,
+                                    padding: EdgeInsets.all(4),
                                     icon: Lucide.Copy,
                                     color: cs.onSurface.withValues(alpha: 0.9),
                                     onTap:

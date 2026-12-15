@@ -47,7 +47,6 @@ void main() {
         settings: settings,
         providerKey: 'OpenAITest',
         modelId: 'text-only',
-        useDirectImageApi: false,
       );
 
       expect(rejected, isTrue);
@@ -73,7 +72,6 @@ void main() {
         settings: settings,
         providerKey: 'OpenAITest',
         modelId: 'vision-alias',
-        useDirectImageApi: false,
       );
 
       expect(rejected, isFalse);
@@ -101,7 +99,6 @@ void main() {
         settings: settings,
         providerKey: 'OpenAITest',
         modelId: 'text-only',
-        useDirectImageApi: false,
       );
 
       expect(rejected, isFalse);

@@ -355,6 +355,24 @@ void main() {
   );
 
   for (final desktop in [false, true]) {
+    testWidgets(
+      'settings keep TTS without Music or Image Generation desktop=$desktop',
+      (tester) async {
+        await pump(
+          tester,
+          desktop
+              ? const Scaffold(body: DesktopSettingsPage())
+              : const SettingsPage(),
+          size: desktop ? const Size(1280, 1200) : const Size(390, 1200),
+          platform: desktop ? TargetPlatform.macOS : TargetPlatform.iOS,
+        );
+        expect(find.text('TTS'), findsOneWidget);
+        expect(find.text('Music'), findsNothing);
+        expect(find.text('Image Generation'), findsNothing);
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
     testWidgets('search reaches the editable delegate tool desktop=$desktop', (
       tester,
     ) async {
