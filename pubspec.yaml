@@ -95,7 +95,8 @@ dependencies:
   share_plus: ^12.0.2
   share_plus_platform_interface: ^6.1.0
   pretty_qr_code: ^3.5.0
-  mobile_scanner: ^7.0.1
+  # mobile_scanner 7.5.1 fails Kotlin compilation with Kotlin 2.2.20; keep 7.5.0.
+  mobile_scanner: 7.5.0
   mcp_client: # ^1.0.2
     path: ./dependencies/mcp_client
   flutter_highlight: ^0.7.0
