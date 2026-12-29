@@ -1,4 +1,5 @@
 import 'creation_reference_actions.dart';
+import 'creation_video_reference.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -143,14 +144,26 @@ class _CreationComposerState extends State<CreationComposer> {
     final model = media.model;
     if (model == null) return;
     final maximum = role == null
-        ? model.capabilities.referenceLimits(media.parameters).max -
-              media.imageReferences(id).length
+        ? media.referenceLimitFor(id) - media.imageReferences(id).length
         : 1;
-    if (maximum <= 0) return;
+    final videoLimits = role == null
+        ? model.capabilities.videoReferences
+        : null;
+    final videoSlots =
+        (videoLimits?.count ?? 0) - media.videoReferences(id).length;
+    if (maximum <= 0 && videoSlots <= 0) return;
     await showCreationReferenceSources(
       context,
       desktop: widget.desktop,
       limit: maximum,
+      videoLimits: videoLimits,
+      videoSlots: videoSlots,
+      onVideos: (paths) {
+        if (!mounted || widget.topicId != id || model.key != media.model?.key) {
+          return;
+        }
+        unawaited(addCreationVideos(this.context, media, id, paths));
+      },
       frameRole: role,
       onSelected: (paths) {
         if (!mounted || widget.topicId != id || model.key != media.model?.key) {
@@ -394,11 +407,22 @@ class _CreationComposerState extends State<CreationComposer> {
     final references = state.imageReferences(widget.topicId);
     final frames = state.showsFrames(widget.topicId);
     final caps = model?.capabilities;
+    final videos = video && !frames
+        ? state.videoReferences(widget.topicId)
+        : const <MediaReference>[];
+    final videoLimits = caps?.videoReferences;
+    final videoError = state.videoReferenceError(widget.topicId);
+    final layers = state.layersFor(widget.topicId);
+    final countLabel = layers == null
+        ? l10n.creationImagesCount(state.count)
+        : l10n.creationSplitLayers;
     final videoFrames = state.addsImagesAsFrames(widget.topicId);
     final aspectRatio = state.ratioFor(widget.topicId);
     final selectedDuration = state.durationFor(widget.topicId);
     final hint = model == null
         ? l10n.creationNoModelPlaceholder
+        : layers != null
+        ? l10n.creationLayerPrompt
         : caps?.acceptsPrompt == false
         ? l10n.creationOptionalTitle
         : caps?.requiresPrompt == false
@@ -414,7 +438,7 @@ class _CreationComposerState extends State<CreationComposer> {
       _discardEnhancement();
     }
     final enhancement = _enhancement;
-    final limit = caps?.referenceLimits(state.parameters).max ?? 0;
+    final limit = state.referenceLimitFor(widget.topicId);
     final radius = BorderRadius.circular(widget.desktop ? 28 : 26);
     final unavailable =
         model == null &&
@@ -482,19 +506,21 @@ class _CreationComposerState extends State<CreationComposer> {
                                 onAgain: () => _enhance(again: true),
                                 onApply: _applyEnhancement,
                               ),
-                            if (!frames && references.isNotEmpty)
+                            if (!frames &&
+                                (references.isNotEmpty || videos.isNotEmpty))
                               _ReferenceStrip(
                                 desktop: widget.desktop,
                                 video: video,
                                 references: references,
+                                videos: videos,
+                                videoLimits: videoLimits,
+                                videoError: videoError,
                                 limit: limit,
                                 model:
                                     model?.spec.displayName ??
                                     l10n.creationSelectModel,
-                                onRemove: (ref) => state.setReferences(
-                                  widget.topicId,
-                                  [...references]..remove(ref),
-                                ),
+                                onRemove: (ref) =>
+                                    state.removeReference(widget.topicId, ref),
                                 onAdd: (anchor) => _pickReferences(anchor),
                               ),
                             if (frames && caps != null)
@@ -586,6 +612,7 @@ class _CreationComposerState extends State<CreationComposer> {
                                           builder: (context, value, _) {
                                             final enabled =
                                                 (value.text.trim().isNotEmpty ||
+                                                    layers != null ||
                                                     caps?.requiresPrompt ==
                                                         false) &&
                                                 state.canSubmit(widget.topicId);
@@ -635,10 +662,15 @@ class _CreationComposerState extends State<CreationComposer> {
                                       icon: LucideIcons.imagePlus,
                                       size: 17,
                                       minSize: 30,
-                                      tooltip: l10n.creationAddReference,
+                                      tooltip:
+                                          videoLimits != null && !videoFrames
+                                          ? l10n.creationAddMedia
+                                          : l10n.creationAddReference,
                                       enabled: videoFrames
                                           ? caps?.frameRoles.isNotEmpty == true
-                                          : references.length < limit,
+                                          : references.length < limit ||
+                                                videos.length <
+                                                    (videoLimits?.count ?? 0),
                                       onTap: () => _pickReferences(
                                         anchor,
                                         role: state.nextImageFrame(
@@ -730,10 +762,7 @@ class _CreationComposerState extends State<CreationComposer> {
                                           aspectRatio == 'auto'
                                               ? l10n.creationAuto
                                               : aspectRatio,
-                                          if (!video)
-                                            l10n.creationImagesCount(
-                                              state.count,
-                                            ),
+                                          if (!video) countLabel,
                                           if (selectedDuration
                                               case final int duration
                                               when video)
@@ -834,7 +863,7 @@ class _CreationComposerState extends State<CreationComposer> {
                                         ),
                                       if (video &&
                                           caps != null &&
-                                          caps.usesReferenceImages &&
+                                          caps.usesReferences &&
                                           caps.frameRoles.isNotEmpty)
                                         _VideoImageUse(
                                           topicId: widget.topicId,
@@ -860,9 +889,7 @@ class _CreationComposerState extends State<CreationComposer> {
                                       if (!video)
                                         _ComposerChip(
                                           maxWidth: 100,
-                                          label: l10n.creationImagesCount(
-                                            state.count,
-                                          ),
+                                          label: countLabel,
                                           leading: const Icon(
                                             LucideIcons.images,
                                             size: 15,
@@ -1195,6 +1222,12 @@ class _ModelOptionsState extends State<_ModelOptions> {
                                           model.capabilities.durations,
                                           l10n,
                                         ),
+                                      if (model.capabilities.videoReferences
+                                          case final limits?)
+                                        l10n.creationVideoLimit(
+                                          limits.count,
+                                          limits.seconds,
+                                        ),
                                       if (model
                                           .capabilities
                                           .usesReferenceImages)
@@ -1370,8 +1403,12 @@ class _ParameterOptions extends StatelessWidget {
         ],
         if (frames && caps != null && caps.frameRoles.isNotEmpty) ...[
           const SizedBox(height: 12),
-          if (caps.usesReferenceImages) ...[
-            Text(l10n.creationImageUse),
+          if (caps.usesReferences) ...[
+            Text(
+              caps.videoReferences == null
+                  ? l10n.creationImageUse
+                  : l10n.creationMediaUse,
+            ),
             const SizedBox(height: 6),
             _VideoImageUse(topicId: topicId),
           ] else
@@ -1426,6 +1463,8 @@ class _ImageCountOptionsState extends State<_ImageCountOptions> {
     final count = state.count;
     final custom = _custom || count > 4;
     final model = state.model;
+    final layers = state.layersFor(widget.topicId);
+    final counts = model?.capabilities.layerCounts ?? const <String>[];
     final max = state.requestLimitFor(widget.topicId);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1434,114 +1473,150 @@ class _ImageCountOptionsState extends State<_ImageCountOptions> {
           Text(l10n.creationCountLabel),
           const SizedBox(height: 6),
         ],
-        SlidingSegmentedTabs(
-          fitLabels: true,
-          height: 36,
+        if (model?.capabilities.supportsLayers == true) ...[
+          SlidingSegmentedTabs(
+            height: 36,
+            fitLabels: true,
+            tabs: [
+              SegmentedTab(label: l10n.creationGenerate),
+              SegmentedTab(label: l10n.creationSplitLayers),
+            ],
+            index: layers == null ? 0 : 1,
+            onChanged: (i) =>
+                state.selectLayers(widget.topicId, i == 0 ? null : 'auto'),
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (layers != null) ...[
+          Text(l10n.creationLayerCount),
+          const SizedBox(height: 6),
+          SlidingSegmentedTabs(
+            height: 36,
+            fitLabels: true,
+            tabs: [
+              for (final value in counts)
+                SegmentedTab(
+                  label: value == 'auto' ? l10n.creationAuto : value,
+                ),
+            ],
+            index: counts.indexOf(layers),
+            onChanged: (i) => state.selectLayers(widget.topicId, counts[i]),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            l10n.creationLayerHelp,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ] else ...[
+          SlidingSegmentedTabs(
+            fitLabels: true,
+            height: 36,
 
-          tabs: [
-            for (var i = 1; i <= 4; i++) SegmentedTab(label: '$i'),
-            SegmentedTab(label: l10n.creationCustomCount),
-          ],
-          index: custom ? 4 : count - 1,
-          onChanged: (index) {
-            setState(() => _custom = index == 4);
-            if (index != 4) state.selectCount(index + 1);
-          },
-        ),
-        if (custom)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              decoration: BoxDecoration(
-                color: context.appColors.surfaceFill,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: CreationLabeledActions(
-                label: Text(
-                  l10n.creationCustomCountLabel,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+            tabs: [
+              for (var i = 1; i <= 4; i++) SegmentedTab(label: '$i'),
+              SegmentedTab(label: l10n.creationCustomCount),
+            ],
+            index: custom ? 4 : count - 1,
+            onChanged: (index) {
+              setState(() => _custom = index == 4);
+              if (index != 4) state.selectCount(index + 1);
+            },
+          ),
+          if (custom)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: context.appColors.surfaceFill,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: CreationLabeledActions(
+                  label: Text(
+                    l10n.creationCustomCountLabel,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  actions: Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: context.appColors.surfaceCard,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IosIconButton(
+                              icon: Lucide.Minus,
+                              size: 14,
+                              minSize: 32,
+                              enabled: count > 1,
+                              tooltip: l10n.genuiDecrease(
+                                l10n.creationCountLabel,
+                              ),
+                              onTap: count > 1
+                                  ? () => state.selectCount(count - 1)
+                                  : null,
+                            ),
+                            _CountInput(
+                              value: count,
+                              onChanged: state.selectCount,
+                              label: l10n.creationCountLabel,
+                            ),
+                            IosIconButton(
+                              icon: Lucide.Plus,
+                              size: 14,
+                              minSize: 32,
+                              enabled: count < 16,
+                              tooltip: l10n.genuiIncrease(
+                                l10n.creationCountLabel,
+                              ),
+                              onTap: count < 16
+                                  ? () => state.selectCount(count + 1)
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        l10n.creationCustomCountMaximum,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                actions: Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: context.appColors.surfaceCard,
-                        borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          if (model != null && max > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                model.capabilities.variableImageCount
+                    ? l10n.creationGeminiCountHelp
+                    : count <= max
+                    ? '${model.spec.displayName} · ${l10n.creationMaxPerRequest} ${l10n.creationImagesCount(max)}'
+                    : l10n.creationRequestSplit(
+                        model.spec.displayName,
+                        max,
+                        (count / max).ceil(),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IosIconButton(
-                            icon: Lucide.Minus,
-                            size: 14,
-                            minSize: 32,
-                            enabled: count > 1,
-                            tooltip: l10n.genuiDecrease(
-                              l10n.creationCountLabel,
-                            ),
-                            onTap: count > 1
-                                ? () => state.selectCount(count - 1)
-                                : null,
-                          ),
-                          _CountInput(
-                            value: count,
-                            onChanged: state.selectCount,
-                            label: l10n.creationCountLabel,
-                          ),
-                          IosIconButton(
-                            icon: Lucide.Plus,
-                            size: 14,
-                            minSize: 32,
-                            enabled: count < 16,
-                            tooltip: l10n.genuiIncrease(
-                              l10n.creationCountLabel,
-                            ),
-                            onTap: count < 16
-                                ? () => state.selectCount(count + 1)
-                                : null,
-                          ),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      l10n.creationCustomCountMaximum,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  height: 1.4,
                 ),
               ),
             ),
-          ),
-        if (model != null && max > 0)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              model.capabilities.variableImageCount
-                  ? l10n.creationGeminiCountHelp
-                  : count <= max
-                  ? '${model.spec.displayName} · ${l10n.creationMaxPerRequest} ${l10n.creationImagesCount(max)}'
-                  : l10n.creationRequestSplit(
-                      model.spec.displayName,
-                      max,
-                      (count / max).ceil(),
-                    ),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-            ),
-          ),
+        ],
       ],
     );
   }
@@ -1620,13 +1695,18 @@ class _ReferenceStrip extends StatefulWidget {
     required this.desktop,
     required this.video,
     required this.references,
+    required this.videos,
+    required this.videoLimits,
+    required this.videoError,
     required this.limit,
     required this.model,
     required this.onRemove,
     required this.onAdd,
   });
   final bool desktop, video;
-  final List<MediaReference> references;
+  final List<MediaReference> references, videos;
+  final VideoReferenceLimits? videoLimits;
+  final VideoReferenceError? videoError;
   final int limit;
   final String model;
   final ValueChanged<MediaReference> onRemove;
@@ -1654,12 +1734,14 @@ class _ReferenceStripState extends State<_ReferenceStrip> {
     final limit = widget.limit;
     final desktop = widget.desktop;
     final left = limit - references.length;
-    final unavailable = limit == 0;
+    final unavailable = limit == 0 && references.isNotEmpty;
     final over = widget.video && left < 0;
+    final videoLimits = widget.videoLimits;
+    final videoError = widget.videoError;
     final style = TextStyle(
       fontSize: 11.5,
       height: 1.4,
-      color: unavailable || over
+      color: unavailable || over || videoError != null
           ? context.appColors.warning
           : cs.onSurface.withValues(alpha: .42),
     );
@@ -1726,8 +1808,17 @@ class _ReferenceStripState extends State<_ReferenceStrip> {
       tiles.add(more(count - visible + 1));
     }
     final summary = switch (true) {
+      _ when videoError != null => videoReferenceErrorMessage(
+        l10n,
+        videoError,
+        videoLimits,
+      ),
       _ when unavailable => l10n.creationReferenceUnsupported(widget.model),
       _ when over => l10n.creationReferenceLimitReached(limit),
+      _ when videoLimits != null => l10n.creationVideoLimit(
+        videoLimits.count,
+        videoLimits.seconds,
+      ),
       _ when !widget.video || left == 0 => l10n.creationReferenceSummary(
         count,
         limit,
@@ -1742,7 +1833,20 @@ class _ReferenceStripState extends State<_ReferenceStrip> {
         child: Row(
           children: [
             ...tiles,
-            if (references.length < limit)
+            for (final (index, ref) in widget.videos.indexed)
+              Padding(
+                key: ObjectKey(ref),
+                padding: const EdgeInsetsDirectional.only(end: 6),
+                child: _ReferenceTile(
+                  references: widget.videos,
+                  index: index,
+                  desktop: desktop,
+                  unavailable: videoError != null,
+                  onRemove: () => widget.onRemove(ref),
+                ),
+              ),
+            if (references.length < limit ||
+                widget.videos.length < (videoLimits?.count ?? 0))
               Builder(
                 builder: (anchor) => CustomPaint(
                   foregroundPainter: _AddRefBorder(
@@ -1776,7 +1880,11 @@ class _ReferenceStripState extends State<_ReferenceStrip> {
                   Text(summary, style: style),
                   const SizedBox(height: 2),
                   Text(
-                    unavailable ? l10n.creationReferenceIgnored : widget.model,
+                    unavailable
+                        ? l10n.creationReferenceIgnored
+                        : videoLimits != null && count > 0
+                        ? l10n.creationReferenceSummary(count, limit)
+                        : widget.model,
                     style: style,
                   ),
                 ],
@@ -1811,6 +1919,8 @@ class _ReferenceTileState extends State<_ReferenceTile> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final ref = widget.references[widget.index];
+    final l = AppLocalizations.of(context)!;
     return Focus(
       onFocusChange: (f) => setState(() => _focused = f),
       child: MouseRegion(
@@ -1824,22 +1934,30 @@ class _ReferenceTileState extends State<_ReferenceTile> {
               fit: StackFit.expand,
               children: [
                 Semantics(
-                  button: true,
+                  button: !ref.isVideoLink,
                   label:
-                      '${AppLocalizations.of(context)!.creationReferenceImagesLabel} ${widget.index + 1}',
+                      '${ref.isVideo ? l.creationReferenceVideo : l.creationReferenceImagesLabel} ${widget.index + 1}',
                   child: IosCardPress(
-                    focusable: true,
+                    focusable: !ref.isVideoLink,
                     baseColor: Colors.transparent,
-                    onTap: () => ImageViewerPage(
-                      images: [for (final ref in widget.references) ref.path],
-                      initialIndex: widget.index,
-                      dismissOnTap: true,
-                      resolveLocalPath: SandboxPathResolver.resolveForIo,
-                    ).open(context),
-                    child: CreationFileImage(
-                      widget.references[widget.index].path,
-                      cacheWidth: 140,
-                    ),
+                    onTap: ref.isVideoLink
+                        ? null
+                        : ref.isVideo
+                        ? () => previewCreationVideo(context, ref)
+                        : () => ImageViewerPage(
+                            images: [
+                              for (final image in widget.references) image.path,
+                            ],
+                            initialIndex: widget.index,
+                            dismissOnTap: true,
+                            resolveLocalPath: SandboxPathResolver.resolveForIo,
+                          ).open(context),
+                    child: ref.isVideo
+                        ? ReferenceVideoCover(
+                            reference: ref,
+                            index: widget.index + 1,
+                          )
+                        : CreationFileImage(ref.path, cacheWidth: 140),
                   ),
                 ),
                 if (widget.unavailable)
@@ -1918,12 +2036,20 @@ class _VideoImageUse extends StatelessWidget {
     final l = AppLocalizations.of(context)!;
     final caps = state.model!.capabilities;
     final frames = state.showsFrames(topicId);
+    final limits = caps.videoReferences;
+    final use = limits == null ? l.creationImageUse : l.creationMediaUse;
+    final videos = state.videoReferences(topicId).length;
     final retained = frames
-        ? state.imageReferences(topicId).length
+        ? state.imageReferences(topicId).length + videos
         : caps.frameRoles
               .where((role) => state.frame(topicId, role) != null)
               .length;
-    final referencesLabel = l.creationReferenceImagesLabel;
+    final referencesLabel = limits == null
+        ? l.creationReferenceImagesLabel
+        : l.creationReferenceMedia;
+    final kept = frames && videos > 0
+        ? l.creationKeptMedia(retained)
+        : l.creationKeptImageCount(retained);
     final hasLast = caps.frameRoles.contains(MediaReferenceRole.lastFrame);
     final framesLabel = hasLast
         ? l.creationFirstLastFrame
@@ -1935,7 +2061,7 @@ class _VideoImageUse extends StatelessWidget {
           ? l.creationFirstFrameRequired
           : l.creationFirstFrameOnly;
       return Tooltip(
-        message: l.creationImageUse,
+        message: use,
         child: Semantics(
           button: true,
           child: _ComposerChip(
@@ -1951,11 +2077,13 @@ class _VideoImageUse extends StatelessWidget {
               preferAbove: true,
               items: [
                 DesktopContextMenuItem(
-                  groupLabel: l.creationImageUse,
+                  groupLabel: use,
                   icon: LucideIcons.images,
                   label: referencesLabel,
                   subtitle: frames && retained > 0
-                      ? l.creationKeptImageCount(retained)
+                      ? kept
+                      : limits != null
+                      ? l.creationVideoLimit(limits.count, limits.seconds)
                       : l.creationModelReferenceLimit(
                           caps.referenceLimits(state.parameters).max,
                         ),
@@ -1965,9 +2093,7 @@ class _VideoImageUse extends StatelessWidget {
                 DesktopContextMenuItem(
                   icon: LucideIcons.film,
                   label: framesLabel,
-                  subtitle: !frames && retained > 0
-                      ? l.creationKeptImageCount(retained)
-                      : frameHint,
+                  subtitle: !frames && retained > 0 ? kept : frameHint,
                   checked: frames,
                   onTap: () => state.showFrames(topicId, true),
                 ),
@@ -1978,9 +2104,7 @@ class _VideoImageUse extends StatelessWidget {
       );
     }
     return Tooltip(
-      message: retained > 0
-          ? l.creationKeptImageCount(retained)
-          : l.creationImageUse,
+      message: retained > 0 ? kept : use,
       child: SlidingSegmentedTabs(
         fitLabels: true,
         selectedForegroundColor: Theme.of(context).colorScheme.primary,

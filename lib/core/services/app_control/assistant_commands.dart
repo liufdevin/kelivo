@@ -7,9 +7,10 @@ extension _AssistantCommands on AppControlService {
     'subagentDescription': a.subagentDescription,
     if (a.delegationEnabled)
       'subagents': {
-        Delegation.general: 'Uses the current model and tools by default.',
         for (final entry in Delegation.roster(a, assistants.assistants).entries)
-          entry.key: entry.value.subagentDescription,
+          entry.key: entry.key == Delegation.general
+              ? 'Uses the current model and tools by default.'
+              : entry.value.subagentDescription,
       },
   };
 
@@ -272,81 +273,6 @@ extension _AssistantCommands on AppControlService {
           'description': skill.description,
           'enabled': v['enabled'],
         });
-      },
-    );
-  }
-
-  ControlResource _tasks(String? owner) {
-    final svc = ScheduledTasksService.instance;
-    final aid = _assistantId(owner);
-    ControlRecord record(ScheduledTask t) => ControlRecord(
-      t.id,
-      t.name,
-      {
-        'name': t.name,
-        'prompt': t.prompt,
-        'time': t.timeLabel,
-        'weekdays': t.weekdays.map((d) => '$d').toList(),
-        'date': ScheduledTask.dateKey(t.onceDate),
-        'enabled': t.enabled,
-        'assistant': t.assistantId,
-      },
-      revision: () => t.toJson()
-        ..remove('revision')
-        ..remove('scheduleRevision'),
-    );
-    return ControlResource(
-      scope: {'assistant': aid},
-      serialKey: 'tasks:$aid',
-      records: () => svc.tasks.where((t) => t.assistantId == aid).map(record),
-      save: (id, v, {required adding, required check}) async {
-        check();
-        final old = svc.tasks.firstWhereOrNull((t) => t.id == id);
-        final time = v['time'] ?? old?.timeLabel;
-        if (time is! String ||
-            !RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$').hasMatch(time)) {
-          throw const ControlError('Supply local --time HH:mm.');
-        }
-        final t = time.split(':');
-        final days =
-            (v['weekdays'] as List?)
-                ?.map((e) => int.tryParse(e.toString()) ?? 0)
-                .toSet()
-                .toList() ??
-            old?.weekdays ??
-            [1, 2, 3, 4, 5, 6, 7];
-        if (days.isEmpty || days.any((d) => d < 1 || d > 7)) {
-          throw const ControlError('Weekdays are 1–7.');
-        }
-        final date = v.containsKey('date')
-            ? v['date']
-            : ScheduledTask.dateKey(old?.onceDate);
-        if (date != null &&
-            date != '' &&
-            (DateTime.tryParse(date) == null ||
-                ScheduledTask.dateKey(DateTime.parse(date)) != date)) {
-          throw const ControlError('Use YYYY-MM-DD.');
-        }
-        final prompt = v['prompt'] ?? old?.prompt ?? '';
-        if (prompt.trim().isEmpty) throw const ControlError('Supply --prompt.');
-        final next = ScheduledTask.fromJson({
-          ...?old?.toStoredJson(),
-          'id': id,
-          'name': v['name'] ?? old?.name,
-          'prompt': prompt,
-          'assistantId': aid,
-          'hour': int.parse(t[0]),
-          'minute': int.parse(t[1]),
-          'weekdays': days,
-          'onceDate': date == '' ? null : date,
-          'enabled': v['enabled'] ?? old?.enabled ?? true,
-        });
-        await svc.save(next, enabled: next.enabled);
-        return record(next);
-      },
-      remove: (id, check) {
-        check();
-        return svc.delete(id);
       },
     );
   }

@@ -43,6 +43,7 @@ import '../model_override_payload_parser.dart';
 import '../model_spec/model_spec_resolver.dart';
 import 'builtin_tools.dart';
 import 'chat_api_helpers.dart';
+import '../quota/exhaustion.dart';
 import 'provider_request_headers.dart';
 import 'providers/claude_official.dart';
 import 'providers/google_gemini.dart';
@@ -127,6 +128,7 @@ class ChatApiService {
         _whenCancelled(token).then((_) => throw StateError('cancelled')),
       ]);
       check();
+      config = config.forModelProtocol(modelId);
       validateNativeCompactionScope(messages, config);
       config = nativeResponsesConfig(config);
       final projected = await prepareNativeCompactionBody(
@@ -337,7 +339,8 @@ class ChatApiService {
             'sampling',
             'contextWindow',
             'maxOutput',
-            'oauthProtocol',
+            'apiProtocol',
+            'keyGroupId',
           ])
             if (override.containsKey(key)) key: override[key],
           'builtInTools': <String>[],
@@ -404,7 +407,7 @@ class ChatApiService {
     final sessionToken = CancelToken();
     final meter = UsageRecorder.instance.isAttached
         ? _usageMeter(
-            config,
+            config.forModelProtocol(modelId),
             modelId,
             messages,
             attribution,
@@ -439,6 +442,7 @@ class ChatApiService {
       ]);
       checkRequestTimeout(sessionToken);
       if (sessionToken.isCancelled) return;
+      config = config.forModelProtocol(modelId);
       if (textOnly) {
         config = _textOnlyConfig(config, modelId);
       } else if (builtInToolMode == BuiltInToolMode.none) {
@@ -448,7 +452,6 @@ class ChatApiService {
         config = _withoutBuiltInTools(config, modelId);
       }
       if (config.oauthProvider == OAuthProvider.chatgpt) stream = true;
-      config = config.forModelProtocol(modelId);
       final nativeHistory = hasNativeCompaction(messages);
       final nativeTransport =
           nativeHistory || historyContext?.nativeCompression == true;
@@ -461,6 +464,10 @@ class ChatApiService {
         config,
         conversationId: conversationId,
         extraHeaders: extraHeaders,
+      );
+      final commandCodeSession = commandCodeSessionId(
+        config,
+        conversationId: conversationId,
       );
       final codexTurnState = config.oauthProvider == OAuthProvider.chatgpt
           ? CodexTurnState()
@@ -519,6 +526,7 @@ class ChatApiService {
           isCancelled: () => sessionToken.isCancelled,
           cancelled: _whenCancelled(sessionToken),
           shouldRetry: (error) =>
+              !knownQuotaFailure(error) &&
               !isCompressionCapacityError(error) &&
               shouldRetryError(
                 error,
@@ -575,6 +583,7 @@ class ChatApiService {
                       () => toolHandler(name, args, toolCallId: toolCallId),
                     ),
               extraHeaders: sessionHeaders,
+              commandCodeSession: commandCodeSession,
               extraBody: textOnly ? null : extraBody,
               serviceTier: textOnly ? null : serviceTier,
               conversationId: conversationId,
@@ -597,12 +606,8 @@ class ChatApiService {
           ),
         ),
       );
-      yield* (meter == null
-              ? rounds
-              : rounds.map((chunk) {
-                  meter.add(chunk);
-                  return chunk;
-                }))
+      yield* (meter == null ? rounds : rounds.map(meter.add))
+          .where((chunk) => chunk is! AssistantRoundEnd || chunk.hasClientTools)
           .handleError((Object error, StackTrace stack) {
             streamFailed = true;
             // Errors forwarded by yield* do not enter the surrounding catch.
@@ -650,7 +655,7 @@ class ChatApiService {
       price: () => resolveUsagePrice(
         ModelSpecResolver.instance.spec(config, modelId).pricing,
         claude: config.kind == ProviderKind.claude,
-        priceRate: config.priceRate,
+        priceRate: config.priceRateForModel(modelId),
         topUpRate: config.topUpRate,
         topUpCurrency: config.topUpCurrency,
         currency: UsageRecorder.instance.currency,
@@ -710,6 +715,7 @@ class ChatApiService {
 
   static Stream<StreamChunk> _sendOnce({
     required ProviderConfig config,
+    required String? commandCodeSession,
     String? conversationId,
     String? serviceTier,
     required String modelId,
@@ -767,7 +773,7 @@ class ChatApiService {
     }
     final cancelToken = CancelToken();
     _bridgeCancel(sessionToken, cancelToken);
-    final client = ProviderOAuthService.instance.authenticatedClient(
+    final authenticated = ProviderOAuthService.instance.authenticatedClient(
       ModelRequestAttempts.wrap(
         providerHttpClient(
           config,
@@ -785,6 +791,7 @@ class ChatApiService {
       codexTurnState: codexTurnState,
       cancelToken: cancelToken,
     );
+    final client = withCommandCodeSession(authenticated, commandCodeSession);
     try {
       if (useZhipuLayoutParsing) {
         yield* sendZhipuLayoutParsingStream(
@@ -873,9 +880,7 @@ class ChatApiService {
         );
       } else if (kind == ProviderKind.google) {
         final isVertex = config.vertexAI == true;
-        final isVertexClaude =
-            isVertex && modelId.toLowerCase().startsWith('claude-');
-        if (isVertexClaude) {
+        if (config.isVertexClaude(modelId)) {
           yield* sendGoogleVertexClaudeStream(
             client: client,
             config: config,

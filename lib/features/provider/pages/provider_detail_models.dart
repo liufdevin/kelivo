@@ -8,7 +8,7 @@ class _SelectedCount extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = AppLocalizations.of(context)!.storageSpaceSelectedCount(count);
     final start = text.indexOf('$count');
-    return DefaultTextStyle(
+    return DefaultTextStyle.merge(
       style: TextStyle(
         fontSize: 16,
         height: 22 / 16,
@@ -44,7 +44,7 @@ class _ModelCard extends StatelessWidget {
   const _ModelCard({
     required this.config,
     required this.modelId,
-    required this.query,
+    required this.pattern,
     required this.selecting,
     required this.selected,
     required this.onSelectionChanged,
@@ -54,15 +54,17 @@ class _ModelCard extends StatelessWidget {
     required this.pending,
   });
   final ProviderConfig config;
-  final String modelId, query;
+  final String modelId;
+  final RegExp? pattern;
   final bool selecting, selected, detecting, pending;
   final ValueChanged<bool> onSelectionChanged;
   final bool? result;
   final String? error;
 
-  Widget _title(BuildContext context) {
+  Widget _title(BuildContext context, String name) {
     final cs = Theme.of(context).colorScheme;
-    final prefix = modelId.lastIndexOf('/') + 1;
+    final isId = name == modelId;
+    final prefix = isId ? name.lastIndexOf('/') + 1 : 0;
     final spans = <TextSpan>[];
     void add(int start, int end, bool highlighted) {
       if (end <= start) return;
@@ -71,11 +73,12 @@ class _ModelCard extends StatelessWidget {
         add(prefix, end, highlighted);
         return;
       }
+      final text = name.substring(start, end);
       spans.add(
         TextSpan(
-          text: modelId
-              .substring(start, end)
-              .replaceAllMapped(RegExp(r'[/\-]'), (m) => '${m[0]}\u200b'),
+          text: isId
+              ? text.replaceAllMapped(RegExp(r'[/\-]'), (m) => '${m[0]}\u200b')
+              : text,
           style: TextStyle(
             fontWeight: start < prefix
                 ? AppFontWeights.regular
@@ -90,21 +93,18 @@ class _ModelCard extends StatelessWidget {
     }
 
     var cursor = 0;
-    if (query.isNotEmpty) {
-      for (final match in RegExp(
-        RegExp.escape(query),
-        caseSensitive: false,
-      ).allMatches(modelId)) {
+    if (pattern case final search?) {
+      for (final match in search.allMatches(name)) {
         add(cursor, match.start, false);
         add(match.start, match.end, true);
         cursor = match.end;
       }
     }
-    add(cursor, modelId.length, false);
+    add(cursor, name.length, false);
     return Text.rich(
       TextSpan(children: spans),
-      semanticsLabel: modelId,
-      textDirection: TextDirection.ltr,
+      semanticsLabel: name,
+      textDirection: isId ? TextDirection.ltr : null,
       style: const TextStyle(fontSize: 14, height: 19 / 14),
     );
   }
@@ -197,7 +197,12 @@ class _ModelCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _title(context),
+                  _title(
+                    context,
+                    result == false
+                        ? modelRouteLabel(config, modelId)
+                        : model.displayName,
+                  ),
                   const SizedBox(height: 4),
                   SizedBox(
                     height: 20,
@@ -222,6 +227,7 @@ class _ModelCard extends StatelessWidget {
                                 model: mediaCapsuleModel(config, model),
                                 mobile: true,
                                 selected: selected,
+                                trailing: modelRouteTags(config, modelId),
                               ),
                             ),
                       alignment: AlignmentDirectional.centerStart,
@@ -406,6 +412,7 @@ class _ModelDock extends StatelessWidget {
     required this.failed,
     required this.onDelete,
     required this.onDeleteFailed,
+    required this.onProtocol,
     required this.onDetect,
     required this.completed,
     required this.total,
@@ -416,6 +423,7 @@ class _ModelDock extends StatelessWidget {
   final bool searching, stream;
   final ValueChanged<bool> onStream;
   final int selected, failed, completed, total;
+  final VoidCallback? onProtocol;
   final VoidCallback onSearch,
       onCancel,
       onAdd,
@@ -584,20 +592,21 @@ class _ModelDock extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 50),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        l.providerDetailStream,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: AppFontWeights.medium,
-                          color: cs.onSurfaceVariant,
+                  if (onProtocol == null || !hasFailed || !compact)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 50),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          l.providerDetailStream,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: AppFontWeights.medium,
+                            color: cs.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ),
-                  ),
                   const SizedBox(width: 8),
                   IosSwitch(
                     value: stream,
@@ -608,6 +617,15 @@ class _ModelDock extends StatelessWidget {
                 ],
               ),
             ),
+            if (onProtocol != null) ...[
+              const SizedBox(width: 8),
+              _Pill(
+                icon: LucideIcons.plug,
+                inset: 10,
+                tooltip: l.modelApiProtocol,
+                onTap: onProtocol,
+              ),
+            ],
             _reveal(
               context,
               hasFailed,
@@ -761,7 +779,7 @@ class _Pill extends StatelessWidget {
           padding: EdgeInsets.symmetric(horizontal: inset),
           child: FittedBox(
             fit: BoxFit.scaleDown,
-            child: DefaultTextStyle(
+            child: DefaultTextStyle.merge(
               style: TextStyle(
                 color: foreground,
                 fontSize: height == 44 ? 15 : 14,

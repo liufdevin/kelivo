@@ -125,6 +125,9 @@ const bookOption = ControlOption('Parent world book name or id.');
 const assistantOption = ControlOption(
   'Assistant name or id. Defaults to the calling assistant.',
 );
+const chatModelOption = ControlOption(
+  'Enabled chat model as provider-id::model-id. Empty inherits the default.',
+);
 const lastOption = ControlOption(
   'Number of recent results, 1–50. Default 10.',
   kind: ValueKind.integer,
@@ -314,9 +317,7 @@ const assistantFields = {
     kind: ValueKind.boolean,
     key: 'streamOutput',
   ),
-  'model': ControlOption(
-    'Enabled chat model as provider-id::model-id. Empty inherits the default.',
-  ),
+  'model': chatModelOption,
 };
 const regexFields = {
   'name': nameOption,
@@ -340,7 +341,42 @@ const regexFields = {
 };
 const taskFields = {
   'name': nameOption,
-  'prompt': ControlOption('Message sent at the scheduled time.'),
+  'run-mode': ControlOption(
+    'Open a new chat (default), send a follow-up or regenerate an answer to a user message.',
+    kind: ValueKind.choice,
+    values: ['new', 'followup', 'rerun'],
+    key: 'mode',
+  ),
+  'target-chat': ControlOption(
+    'Saved conversation ID for followup or rerun, owned by the task assistant. Defaults to this chat on creation. Edits keep the target. Use "" to bind this chat.',
+    key: 'conversationId',
+  ),
+  'target-message': ControlOption(
+    'Required for rerun only. Use the selected user messageId at or after the fixed context start. If chat_search is available, search this chat with conversation_id from task list.',
+    key: 'messageId',
+  ),
+  'prompt': ControlOption('Message to send. Required for new and followup.'),
+  'model': chatModelOption,
+  'allow-preparation': ControlOption(
+    'Allow early text-only generation on iOS. May incur model costs. Unavailable for rerun.',
+    kind: ValueKind.boolean,
+    key: 'allowPreparation',
+  ),
+  'unavailable-policy': ControlOption(
+    'On iOS, skip (default) or send a reminder when no result is available. Reminders require --notify true and system notification permission.',
+    kind: ValueKind.choice,
+    values: ['skip', 'remind'],
+    key: 'unavailablePolicy',
+  ),
+  'notify': ControlOption(
+    'Send result notifications and reminders. Default true.',
+    kind: ValueKind.boolean,
+  ),
+  'show-preview': ControlOption(
+    'Include result text in notifications, subject to privacy settings. Default true.',
+    kind: ValueKind.boolean,
+    key: 'showPreview',
+  ),
   'time': ControlOption('Local time in HH:mm (24-hour).'),
   'weekdays': ControlOption(
     'Comma-separated ISO weekdays 1–7. Default daily.',
@@ -446,7 +482,7 @@ const settingFields = {
     max: 8,
   ),
   'max-requests': ControlOption(
-    'Limit model requests per new subtask to a positive integer.',
+    'Limit model requests per subtask run to a positive integer. The parent may resume a limited task once with a fresh budget.',
     kind: ValueKind.integer,
     min: 1,
   ),
@@ -470,6 +506,10 @@ const settingFields = {
   ),
   'compression-model': ControlOption(
     'Compression model as provider-id::model-id. Empty clears it.',
+  ),
+  'quota-remaining': ControlOption(
+    'Show remaining instead of used subscription quota across the app. Balances always show available funds.',
+    kind: ValueKind.boolean,
   ),
   'user-avatar': ControlOption(
     'Show the user avatar in chat.',
@@ -564,7 +604,14 @@ Iterable<CommandSpec> _resource(
   }
 }
 
+const keyGroupOption = ControlOption(
+  'Existing group ID or unique name (case-insensitive). Use default for the implicit group. '
+  'Get IDs from kelivo provider key-group list --provider <name-or-id>.',
+  key: 'groupId',
+);
+
 const manualTopics = [
+  'provider-routing',
   'subagent',
   'rendering',
   'rendering math',
@@ -585,22 +632,57 @@ final commandSpecs = [
     actions: 'list',
     scope: {'provider': const ControlOption('Parent provider name or id.')},
   ),
-  for (final a in ['fetch', 'add', 'remove', 'enable', 'disable'])
+  for (final a in [
+    'fetch',
+    'show',
+    'add',
+    'set',
+    'remove',
+    'enable',
+    'disable',
+  ])
     CommandSpec(
       'provider models',
       a,
       target: true,
-      readOnly: a == 'fetch',
+      readOnly: a == 'fetch' || a == 'show',
       options: {
         if (a != 'fetch')
-          'model': const ControlOption('Model id in this provider.'),
+          'model': const ControlOption('Logical model id in this provider.'),
+        if (a == 'add')
+          'upstream': const ControlOption(
+            'Upstream model ID when adding a separate logical entry.',
+          ),
+        if (a == 'set' || a == 'add') ...{
+          'protocol': const ControlOption(
+            'Chat API. Auto follows the provider.',
+            kind: ValueKind.choice,
+            values: ['auto', 'openai', 'responses', 'anthropic', 'gemini'],
+          ),
+          'key-group': keyGroupOption,
+        },
       },
       help:
-          'Target is the provider name or id. Fetch discovers available models without enabling them.',
+          'Target is the provider name or id. Fetch discovers models by key group without enabling them. See kelivo help provider-routing.',
     ),
+  ..._resource(
+    'provider key-group',
+    {
+      'name': nameOption,
+      'enabled': enabledOption,
+      'price-rate': const ControlOption(
+        'Price multiplier 0–1000 or inherit for the provider rate.',
+        key: 'priceRate',
+      ),
+    },
+    scope: {'provider': const ControlOption('Parent provider name or id.')},
+    help:
+        'Keys rotate only within their group. A disabled group hides its models and blocks requests.',
+  ),
   ..._resource(
     'provider key',
     {
+      'key-group': keyGroupOption,
       'name': nameOption,
       'api-key': secretOption,
       'enabled': enabledOption,
@@ -661,7 +743,7 @@ final commandSpecs = [
     assistantFields,
     actions: 'list show set',
     help:
-        'Show includes delegation status, available subagents and their descriptions. Tool grants, bindings, and assistant deletion are unavailable.',
+        'Show includes delegation status and the available subagents. An empty roster prevents delegation. Only users can change the roster in Assistant settings. Tool grants, bindings, and assistant deletion are unavailable.',
   ),
   ..._resource(
     'assistant regex',
@@ -699,7 +781,8 @@ final commandSpecs = [
     taskFields,
     scope: {'assistant': assistantOption},
     help:
-        'Adding, changing, enabling or deleting a scheduled task requires approval.',
+        'Adding, changing, enabling or deleting a scheduled task requires approval. '
+        'To continue this chat daily, use kelivo task add --name Check-in --time 09:00 --run-mode followup --prompt "Review progress".',
   ),
   ..._resource(
     'search',
@@ -712,14 +795,16 @@ final commandSpecs = [
     'voice',
     {
       ...serviceFields,
-      'voice': const ControlOption('Voice id.'),
+      'voice': const ControlOption(
+        'Voice ID. Volcengine 2.0 automatically uses seed-icl-2.0 for IDs starting with S_.',
+      ),
       'model': const ControlOption('Speech model id.'),
       'enabled': enabledOption,
     },
     actions: 'list show add set remove select enable disable',
     help:
         'Speech output types: openai_compatible, openai_realtime, deepseek, volcengine, gemini, azure, minimax, qwen, qwen_audio, groq, xai, elevenlabs, mimo, step, fish_audio. '
-        'Volcengine uses a Doubao Speech API key. Choose --model doubao-seed-tts-3.0 (default) or doubao-seed-tts-2.0. '
+        'Volcengine requires a Doubao Speech API key (X-Api-Key). Choose --model doubao-seed-tts-3.0 (default) or doubao-seed-tts-2.0. '
         'Changing versions resets the default base URL and voice. Custom base URLs are retained. Use --voice for a matching voice ID.',
   ),
   ..._resource(
@@ -986,6 +1071,15 @@ class AppCommand {
     return AppCommand(spec, target, options);
   }
 
+  static CommandSpec? _commandSpec(List<String> words) {
+    if (words.firstOrNull != 'kelivo') return null;
+    for (final n in [3, 2]) {
+      final spec = _byPath[words.skip(1).take(n).join(' ')];
+      if (spec != null) return spec;
+    }
+    return null;
+  }
+
   /// Scheduling looks only at the bounded command line. Large JSON input is
   /// decoded exactly once by the executing handler.
   static List<AppResourceAccess> access(
@@ -1001,11 +1095,7 @@ class AppCommand {
           words.last == '--help') {
         return [AppResourceAccess('help')];
       }
-      CommandSpec? spec;
-      for (final n in [3, 2]) {
-        spec = _byPath[words.skip(1).take(n).join(' ')];
-        if (spec != null) break;
-      }
+      final spec = _commandSpec(words);
       if (spec == null) return [];
       final options = <String, String>{};
       String? target;
@@ -1043,7 +1133,7 @@ class AppCommand {
       );
 
       final primary = switch (object) {
-        'provider key' => access(
+        'provider key' || 'provider key-group' => access(
           'provider',
           options['provider'],
           writing: false,
@@ -1092,7 +1182,8 @@ class AppCommand {
         ),
       };
       final accesses = [primary];
-      if (object == 'provider key' ||
+      if (object == 'provider key-group' ||
+          object == 'provider key' ||
           object == 'assistant regex' ||
           object == 'worldbook entry') {
         final mayReorder =
@@ -1112,6 +1203,11 @@ class AppCommand {
             creating: add,
             renamed: action == 'set' ? options['name'] : null,
           ),
+        );
+      }
+      if (object == 'provider models' || object == 'provider key') {
+        accesses.add(
+          access('provider key-group', null, writing: false, parent: primary),
         );
       }
       if (object == 'provider models') {
@@ -1141,8 +1237,17 @@ class AppCommand {
           access('workspace-files', null, writing: action == 'export'),
         );
       }
+      // An earlier command can change a task's saved override before it runs.
+      // Without an explicit model, serialize against provider and model writes.
+      final readsTaskModel =
+          object == 'task' &&
+          (options.containsKey('model')
+              ? options['model']!.isNotEmpty
+              : action == 'enable' ||
+                    action == 'set' && options['enabled'] != 'false');
       if (object == 'settings' && target == 'default-model' ||
-          object == 'assistant' && options.containsKey('model')) {
+          object == 'assistant' && options.containsKey('model') ||
+          readsTaskModel) {
         final model = options.entries
             .where((e) => e.key.endsWith('model'))
             .firstOrNull
@@ -1237,6 +1342,11 @@ class AppCommand {
     },
   };
 
+  static final _sensitiveOption = RegExp(
+    'key|secret|password|token|credential|header',
+    caseSensitive: false,
+  );
+
   /// Only this projection may reach tool parts, previews, history and approvals.
   static Fields publicArguments(Object? raw) {
     if (raw is! Map) return {};
@@ -1250,42 +1360,52 @@ class AppCommand {
     }
     try {
       final tokens = StdioArguments.parse(command);
-      bool sensitive = false;
+      late final spec = _commandSpec(tokens);
+      // Never expand an input shared with another flag, such as --api-key -.
+      late final soleInput = tokens.indexOf('-') == tokens.lastIndexOf('-');
       final rendered = <String>[];
       final secrets = <String>[];
-      for (final t in tokens) {
-        if (sensitive) {
-          final value = t == '-' ? raw['input'] : t;
-          if (value is String && value.isNotEmpty) {
-            secrets.add(value);
-            if (value.startsWith('{')) {
-              try {
-                final decoded = jsonDecode(value);
-                if (decoded is Map) {
-                  secrets.addAll(
-                    decoded.values.whereType<String>().where(
-                      (s) => s.isNotEmpty,
-                    ),
-                  );
-                }
-              } on FormatException {
-                /* Invalid input is still hidden. */
-              }
-            }
-          }
-          rendered.add('[redacted]');
-          sensitive = false;
+      for (var i = 0; i < tokens.length; i++) {
+        final t = tokens[i];
+        if (t.contains('=') && t.startsWith('--')) return {'command': 'kelivo'};
+        rendered.add(t);
+        if (!t.startsWith('--') || i + 1 == tokens.length) continue;
+        final option = t.substring(2);
+        if (!writeOnlyOptions.contains(option) &&
+            !_sensitiveOption.hasMatch(t)) {
           continue;
         }
-        if (t.contains('=') && t.startsWith('--')) return {'command': 'kelivo'};
-        sensitive =
-            t.startsWith('--') &&
-            (writeOnlyOptions.contains(t.substring(2)) ||
-                RegExp(
-                  'key|secret|password|token|credential|header',
-                  caseSensitive: false,
-                ).hasMatch(t));
-        rendered.add(t);
+
+        final argument = tokens[++i];
+        final value = argument == '-' ? raw['input'] : argument;
+        // These two provider settings are public even though their names
+        // contain "key". Only preserve them on commands that declare them.
+        if ((option == 'key-group' || option == 'multi-key') &&
+            spec?.options[option]?.secret == false) {
+          if (argument.startsWith('--')) return {'command': 'kelivo'};
+          if (value is String &&
+              (argument != '-' || soleInput) &&
+              (option == 'key-group' || bool.tryParse(value) != null)) {
+            rendered.add(value);
+            continue;
+          }
+        }
+        if (value is String && value.isNotEmpty) {
+          secrets.add(value);
+          if (value.startsWith('{')) {
+            try {
+              final decoded = jsonDecode(value);
+              if (decoded is Map) {
+                secrets.addAll(
+                  decoded.values.whereType<String>().where((s) => s.isNotEmpty),
+                );
+              }
+            } on FormatException {
+              /* Invalid input is still hidden. */
+            }
+          }
+        }
+        rendered.add('[redacted]');
       }
       String clean(String s) {
         for (final secret in secrets.where((s) => s.isNotEmpty && s != '-')) {

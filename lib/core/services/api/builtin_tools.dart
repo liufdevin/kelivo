@@ -334,10 +334,8 @@ abstract class BuiltInToolsHelper {
     required String? modelId,
   }) {
     if (!_isChatModel(cfg, modelId)) return false;
-    final kind = ProviderConfig.classify(
-      cfg!.id,
-      explicitType: cfg.providerType,
-    );
+    cfg = cfg!.forModelProtocol(modelId!);
+    final kind = cfg.kind;
     switch (kind) {
       case ProviderKind.google:
         return true;
@@ -566,6 +564,7 @@ abstract class BuiltInToolsHelper {
     if (cfg == null || modelId == null || !_isChatModel(cfg, modelId)) {
       return false;
     }
+    cfg = cfg.forModelProtocol(modelId);
     final enabled = _enabledTools(cfg, modelId);
     final kind = ProviderConfig.classify(
       cfg.id,
@@ -594,6 +593,7 @@ abstract class BuiltInToolsHelper {
     required String? modelId,
   }) {
     if (cfg == null || (modelId ?? '').trim().isEmpty) return null;
+    cfg = cfg.forModelProtocol(modelId!);
     final kind = ProviderConfig.classify(
       cfg.id,
       explicitType: cfg.providerType,
@@ -827,10 +827,8 @@ abstract class BuiltInToolsHelper {
         !_isChatModel(cfg, modelId)) {
       return const <String>{};
     }
-    final kind = ProviderConfig.classify(
-      cfg.id,
-      explicitType: cfg.providerType,
-    );
+    if (modelId != null) cfg = cfg.forModelProtocol(modelId);
+    final kind = cfg.kind;
     if (kind == ProviderKind.google) {
       return const <String>{
         BuiltInToolNames.urlContext,

@@ -6,6 +6,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:collection/collection.dart' show DeepCollectionEquality;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
@@ -18,7 +19,6 @@ import '../../../core/services/chat/chat_service.dart';
 import '../../../core/services/haptics.dart';
 import '../../../core/services/local_provider_config.dart';
 import '../../../core/services/logging/flutter_logger.dart';
-import '../../../core/services/model_override_payload_parser.dart';
 import '../../../core/services/model_spec/model_spec_resolver.dart';
 import '../../../core/services/provider_model_catalog_cache.dart';
 import '../../../core/utils/provider_url.dart';
@@ -39,6 +39,7 @@ import '../../../theme/app_semantic_colors.dart';
 import '../../home/widgets/model_icon.dart';
 import '../../model/pages/model_spec_edit_page.dart';
 import '../../model/widgets/model_select_sheet.dart';
+import '../utils/provider_model_search.dart';
 import '../utils/provider_test_failure.dart';
 import '../utils/provider_url_editor.dart';
 import '../utils/removed_provider_models.dart';
@@ -54,10 +55,11 @@ import '../widgets/provider_icon_picker.dart';
 import '../widgets/provider_input_row.dart';
 import '../widgets/provider_sponsor_card.dart';
 import '../widgets/provider_test_details.dart';
+import '../widgets/model_protocol.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart' show LucideIcons;
 import '../widgets/share_provider_sheet.dart';
 import 'local_model_management_page.dart';
 import 'multi_key_manager_page.dart';
-import 'provider_balance_page.dart';
 import 'provider_more_page.dart';
 
 part 'provider_detail_models.dart';
@@ -120,6 +122,7 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
   final _configScroll = ScrollController();
   final _modelsScroll = ScrollController();
   final _nameFocus = FocusNode();
+  final _keyFocus = FocusNode();
   final _searchFocus = FocusNode();
   final _search = TextEditingController();
   bool _editingName = false;
@@ -198,6 +201,8 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
     _cfg = next;
     if (previous.enabled != next.enabled ||
         previous.models != next.models ||
+        previous.keyGroups != next.keyGroups ||
+        previous.multiKeyEnabled != next.multiKeyEnabled ||
         previous.disabledModels != next.disabledModels ||
         previous.modelOverrides != next.modelOverrides ||
         previous.kind != next.kind ||
@@ -211,8 +216,8 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
     if (_test != _TestState.idle &&
         _test != _TestState.stale &&
         !const DeepCollectionEquality().equals(
-          _testRequestSettings(previous),
-          _testRequestSettings(next),
+          connectionTestSettings(previous, _testModel!),
+          connectionTestSettings(next, _testModel!),
         )) {
       _markStale();
     }
@@ -241,6 +246,7 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
     _configScroll.dispose();
     _modelsScroll.dispose();
     _nameFocus.dispose();
+    _keyFocus.dispose();
     _searchFocus.dispose();
     _search.dispose();
     _pc.dispose();
@@ -282,6 +288,16 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
   Widget build(BuildContext context) {
     final sp = context.watch<SettingsProvider>();
     final selecting = _index == 1 && _isSelectionMode;
+    final tabs = [
+      Stack(
+        children: [
+          _buildConfigTab(sp),
+          if (MediaQuery.viewInsetsOf(context).bottom == 0)
+            const _BottomFade(height: 72),
+        ],
+      ),
+      _buildModelsTab(sp),
+    ];
     return SelectionBackScope(
       selecting: _isSelectionMode,
       onCancel: _exitSelectionMode,
@@ -300,19 +316,16 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
                 onTap: () => FocusScope.of(context).unfocus(),
                 child: Stack(
                   children: [
-                    PageView(
-                      controller: _pc,
-                      onPageChanged: _changeTab,
-                      children: [
-                        Stack(
-                          children: [
-                            _buildConfigTab(sp),
-                            if (MediaQuery.viewInsetsOf(context).bottom == 0)
-                              const _BottomFade(height: 72),
-                          ],
-                        ),
-                        _buildModelsTab(sp),
-                      ],
+                    ListenableBuilder(
+                      listenable: _keyFocus,
+                      builder: (context, _) => PageView(
+                        controller: _pc,
+                        onPageChanged: _changeTab,
+                        physics: _keyFocus.hasFocus
+                            ? const NeverScrollableScrollPhysics()
+                            : null,
+                        children: tabs,
+                      ),
                     ),
                     _TopFade(
                       controller: _index == 0 ? _configScroll : _modelsScroll,
@@ -632,6 +645,28 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
     }
   }
 
+  Future<void> _copyApiKey() async {
+    final key = _keyCtrl.text.trim();
+    if (key.isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: key));
+    } catch (_) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        message: _l.providerDetailPageCopyApiKeyFailed,
+        type: NotificationType.error,
+      );
+      return;
+    }
+    if (!mounted) return;
+    showAppSnackBar(
+      context,
+      message: _l.chatMessageWidgetCopiedToClipboard,
+      type: NotificationType.success,
+    );
+  }
+
   Widget _buildConfigTab(SettingsProvider settings) {
     final gid = settings.groupIdForProvider(widget.keyName);
     final groupName = gid == null
@@ -658,22 +693,11 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
           ProviderSponsorCard(providerKey: widget.keyName, inline: true),
           _Card([
             _identity(fixed),
-            _ValueRow(
-              _l.providerDetailPageBalanceTitle,
-              value: ProviderBalanceBadge(
-                providerKey: widget.keyName,
-                displayName: widget.displayName,
-                showManualResultWhenDisabled: true,
-                detailRow: true,
-              ),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => ProviderBalancePage(
-                    providerKey: widget.keyName,
-                    providerDisplayName: widget.displayName,
-                  ),
-                ),
-              ),
+            ProviderBalanceBadge(
+              providerKey: widget.keyName,
+              displayName: widget.displayName,
+              showManualResultWhenDisabled: true,
+              layout: ProviderBalanceLayout.detail,
             ),
             _ValueRow(
               _l.providerGroupsGroupLabel,
@@ -693,12 +717,14 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
                   inCard: true,
                   label: _l.multiKeyPageKey,
                   controller: _keyCtrl,
+                  focusNode: _keyFocus,
                   hint: _cfg.isFal
                       ? _l.creationFalKeyHint
                       : _l.providerDetailPageApiKeyExample,
                   obscure: !_showApiKey,
                   enableSuggestions: false,
                   trailing: TrailingKind.eye,
+                  onCopyApiKey: _copyApiKey,
                   onTrailingTap: () =>
                       setState(() => _showApiKey = !_showApiKey),
                   onChanged: (_) => _save(),
@@ -837,6 +863,7 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
                 ),
               _interfaceOptions(),
             ]),
+            ProtocolHint(_cfg),
           ],
           _heading(context, _l.providerDetailTestHeading),
           _testCard(),
@@ -1220,7 +1247,8 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
   }
 
   bool get _supportsClaudePromptCaching {
-    return _kind == ProviderKind.claude ||
+    return _cfg.hasClaudeModels ||
+        _kind == ProviderKind.claude ||
         (_kind == ProviderKind.openai && _isOpenRouter);
   }
 
@@ -1399,46 +1427,6 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
     }
   }
 
-  // Ignore cosmetic edits and changes to unrelated models. Invalidate both
-  // in-flight and completed tests when their request settings change.
-  List<Object?> _testRequestSettings(ProviderConfig cfg) {
-    final model = ModelOverridePayloadParser.modelOverride(
-      cfg.modelOverrides,
-      _testModel!,
-    );
-    return [
-      cfg.apiKey,
-      cfg.baseUrl,
-      cfg.kind,
-      cfg.chatPath,
-      cfg.useResponseApi,
-      cfg.multiKeyEnabled,
-      cfg.apiKeys,
-      cfg.keyManagement,
-      cfg.vertexAI,
-      cfg.projectId,
-      cfg.location,
-      cfg.serviceAccountJson,
-      cfg.promptCacheKeyEnabled,
-      cfg.aihubmixAppCodeEnabled,
-      cfg.claudePromptCachingEnabled,
-      cfg.claudePromptCachingTtl,
-      cfg.proxyEnabled,
-      cfg.proxyType,
-      cfg.proxyHost,
-      cfg.proxyPort,
-      cfg.proxyUsername,
-      cfg.proxyPassword,
-      cfg.customHeaders,
-      cfg.customBody,
-      model['type'],
-      model['apiModelId'] ?? model['api_model_id'],
-      model['oauthProtocol'],
-      model['headers'],
-      model['body'],
-    ];
-  }
-
   void _onBaseDraft() {
     if (_baseEditor.dirty &&
         _test != _TestState.idle &&
@@ -1522,7 +1510,7 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
       if (!mounted || run != _testRun) return;
       setState(() {
         _test = _TestState.error;
-        _failure = ProviderTestFailure(error);
+        _failure = ProviderTestFailure(error, _l);
       });
     } finally {
       watch.stop();
@@ -1539,6 +1527,7 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
   Widget _testCard() {
     final busy = _test == _TestState.loading;
     final stale = _test == _TestState.stale;
+    final modelId = _testModel;
     final (icon, title, subtitle) = switch (_test) {
       _TestState.idle => (
         Icon(Lucide.HeartPulse, color: _cs.onSurfaceVariant, size: 20),
@@ -1657,6 +1646,24 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
               ],
             ),
           ),
+          if (_test == _TestState.success || _test == _TestState.error)
+            Padding(
+              padding: _rowPadding,
+              child: Text(
+                Uri.tryParse(_requestUrl)?.path ?? _requestUrl,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  color: _cs.onSurfaceVariant,
+                ),
+              ),
+            ),
+          if (_test == _TestState.error && modelId != null)
+            ProtocolFailureHint(
+              _cfg,
+              modelId,
+              onReset: () => setState(_resetTest),
+            ),
           _reveal(
             context,
             _test == _TestState.error,
@@ -1703,7 +1710,11 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
       ),
       _ValueRow(
         _l.providerDetailTestModel,
-        value: Text(_testModel ?? _l.providerDetailPageSelectModelButton),
+        value: Text(
+          modelId == null
+              ? _l.providerDetailPageSelectModelButton
+              : modelRouteLabel(_cfg, modelId),
+        ),
         onTap: busy ? null : _pickTestModel,
       ),
       _OptionRow(
@@ -1734,10 +1745,10 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
     final cfg = _beforeRemoval ?? _cfg;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final empty = cfg.models.isEmpty;
-    final query = _query.toLowerCase();
-    final models = query.isEmpty
-        ? cfg.models
-        : cfg.models.where((id) => id.toLowerCase().contains(query)).toList();
+    final models = filterProviderModels(cfg, _query);
+    final pattern = _query.isEmpty
+        ? null
+        : RegExp(RegExp.escape(_query), caseSensitive: false);
     final failed = _failedDetectedModels(_cfg.models);
     // The scaffold already follows the keyboard. Keep the dock above the
     // home indicator throughout the last frames of an interactive dismissal.
@@ -1861,7 +1872,7 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
                     child: _ModelCard(
                       config: cfg,
                       modelId: id,
-                      query: _query,
+                      pattern: pattern,
                       selecting: _isSelectionMode,
                       selected: _selectedModels.contains(id),
                       onSelectionChanged: (value) {
@@ -1935,6 +1946,20 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
               failed: failed.length,
               onDelete: () => _removeModels({..._selectedModels}),
               onDeleteFailed: () => _removeModels(failed),
+              onProtocol:
+                  cfg.supportsChatProtocols &&
+                      _selectedModels.any(
+                        (id) =>
+                            ModelSpecResolver.instance.spec(cfg, id).type ==
+                            ModelType.chat,
+                      )
+                  ? () => showBatchProtocols(
+                      context,
+                      cfg,
+                      _selectedModels,
+                      onApplied: _exitSelectionMode,
+                    )
+                  : null,
               onDetect: _startDetection,
               completed: _completed,
               total: _total,
@@ -1947,7 +1972,7 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
 
   Widget _modelHeader(int count) {
     final hideActions = _isSelectionMode || _searching;
-    return DefaultTextStyle(
+    return DefaultTextStyle.merge(
       style: TextStyle(
         fontSize: 13,
         height: 18 / 13,
@@ -2273,7 +2298,8 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
           useStream: _detectUseStream,
         );
       } catch (error) {
-        failure = ProviderTestFailure(error);
+        if (!mounted) return;
+        failure = ProviderTestFailure(error, _l);
       }
       if (!mounted || run != _detectionRun) return;
       setState(() {

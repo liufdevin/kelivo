@@ -36,6 +36,7 @@ import 'adapters/fal_media.dart';
 import 'adapters/openai_images.dart';
 import 'media_adapter_resolver.dart';
 import 'media_file_store.dart';
+import 'chat_image_options.dart';
 import 'media_request.dart';
 import 'tokendance_media_protocol.dart';
 
@@ -165,15 +166,33 @@ class MediaGenerationRunner extends ChangeNotifier {
     final caps = capabilities(provider, request.mode, request.modelId);
     final referenceLimits = caps?.referenceLimits(request.parameters);
     final images = request.inputImages;
+    final layers = request.parameters['layers'];
     final hasFrames =
         request.mode == MediaMode.video &&
         images.any((ref) => ref.role != MediaReferenceRole.image);
     if (caps == null ||
         !provider.enabled ||
         !provider.enabledModels.contains(request.modelId) ||
+        (request.inputVideos.isNotEmpty &&
+            (request.mode != MediaMode.video ||
+                hasFrames ||
+                caps.requiresFirstFrame ||
+                caps.videoReferences == null ||
+                caps.videoReferences!.validate(
+                      request.inputVideos,
+                      outputSeconds: request.durationSec,
+                    ) !=
+                    null)) ||
         request.count < 1 ||
         request.count > maxCount ||
-        (caps.requiresPrompt && request.prompt.trim().isEmpty) ||
+        (layers != null &&
+            (!caps.supportsLayers ||
+                !caps.layerCounts.contains(layers) ||
+                images.length != 1 ||
+                request.count != 1)) ||
+        (layers == null &&
+            caps.requiresPrompt &&
+            request.prompt.trim().isEmpty) ||
         !_validAspectRatio(request, caps) ||
         (!hasFrames &&
             (images.length > referenceLimits!.max ||
@@ -392,6 +411,7 @@ class MediaGenerationRunner extends ChangeNotifier {
   Future<MediaGenerationTicket?> retry(
     String id,
     ProviderConfig provider, {
+    List<String> videoLinks = const [],
     bool Function()? canRetry,
   }) async {
     await initialized;
@@ -416,7 +436,7 @@ class MediaGenerationRunner extends ChangeNotifier {
           return null;
         }
         final existing = await repository.itemsForBatch(id);
-        final saved = MediaRequest.fromBatch(batch);
+        final saved = MediaRequest.fromBatch(batch, videoLinks: videoLinks);
         final falState = FalBatchState.fromParameters(batch.paramsJson);
         var request = saved;
         if (existing.isEmpty &&
@@ -438,6 +458,14 @@ class MediaGenerationRunner extends ChangeNotifier {
           throw const MediaFailure(
             MediaFailureKind.parameters,
             'Restore the original provider to retry.',
+          );
+        }
+        if (batch.source == GenerationSource.chat &&
+            falState?.pending == null &&
+            !canReplayImageToolRequest(request, caps)) {
+          throw const MediaFailure(
+            MediaFailureKind.parameters,
+            'Restore the original image model settings to retry.',
           );
         }
         final firstOrdinal = existing.isEmpty ? 0 : existing.last.ordinal + 1;
@@ -1093,7 +1121,8 @@ class MediaGenerationRunner extends ChangeNotifier {
         job.log.recordProviderFailure(failure);
         if ((failure.kind == MediaFailureKind.network ||
                 failure.statusCode == 502 ||
-                failure.statusCode == 504) &&
+                failure.statusCode == 504 ||
+                (failure.statusCode == 524 && job.log.isSubmission)) &&
             !accepted &&
             job.log.startedPost) {
           // A lost response does not tell us whether the provider has already

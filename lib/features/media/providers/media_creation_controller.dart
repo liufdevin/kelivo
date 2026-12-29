@@ -16,11 +16,8 @@ import '../../../utils/kelivo_file_uri.dart';
 import '../../../utils/sandbox_path_resolver.dart';
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/services/api/chat_api_service.dart';
-import '../../../core/services/api/chat_api_helpers.dart'
-    show apiModelId, customBody;
-import '../../../core/services/custom_request_merger.dart';
+import '../../../core/services/api/chat_api_helpers.dart' show apiModelId;
 import '../../../core/services/media/adapters/fal_media.dart';
-import '../../../core/services/media/adapters/gemini_images.dart';
 import '../../../core/services/media/adapters/openai_images.dart';
 import '../../../core/services/media/fal_model_discovery.dart';
 import '../../../core/services/media/media_adapter_resolver.dart';
@@ -39,21 +36,19 @@ enum CreationReferenceResult {
   empty,
 }
 
-typedef _ImageFormats = ({
-  List<String> choices,
-  String? selected,
-  String? output,
-});
-
 class CreationDraft {
   const CreationDraft({
     this.prompt = '',
+    this.layers,
     this.references = const [],
     this.videoFrames = false,
     this.platformImages = const {},
   });
 
   final String prompt;
+
+  /// An explicit split is for this draft only, never a sticky batch preference.
+  final String? layers;
   final List<MediaReference> references;
   final bool videoFrames;
   final Map<(String, String), String> platformImages;
@@ -74,11 +69,7 @@ class CreationDraft {
           if (!changedPaths.containsKey(ref.path))
             ref
           else if (changedPaths[ref.path] case final newPath?)
-            MediaReference(
-              newPath,
-              role: ref.role,
-              parameterKey: ref.parameterKey,
-            ),
+            ref.atPath(newPath),
       ],
       platformImages: {
         for (final entry in platformImages.entries)
@@ -92,11 +83,14 @@ class CreationDraft {
 
   CreationDraft copyWith({
     String? prompt,
+    String? layers,
+    bool clearLayers = false,
     List<MediaReference>? references,
     bool? videoFrames,
     Map<(String, String), String>? platformImages,
   }) => CreationDraft(
     prompt: prompt ?? this.prompt,
+    layers: clearLayers ? null : layers ?? this.layers,
     references: references == null
         ? this.references
         : List.unmodifiable(references),
@@ -476,74 +470,16 @@ class MediaCreationController extends ChangeNotifier {
 
   List<String> imageFormatsFor(String? topicId) => _formatsFor(topicId).choices;
 
-  _ImageFormats _formatsFor(String? topicId) {
+  ImageFormats _formatsFor(String? topicId) {
     final choice = model;
     if (choice == null) {
       return const (choices: [], selected: null, output: null);
     }
-    return _resolveFormats(
+    return resolveImageFormats(
       choice,
       parameters,
       hasReferences: imageReferences(topicId).isNotEmpty,
       extra: extraParameters,
-    );
-  }
-
-  static _ImageFormats _resolveFormats(
-    MediaModelChoice choice,
-    Map<String, dynamic> draft, {
-    required bool hasReferences,
-    required Map<String, dynamic>? extra,
-  }) {
-    final caps = choice.capabilities;
-    // Match the precedence of the outgoing request, including nested Gemini overrides.
-    final body = customBody(choice.provider, choice.spec.id);
-    final overrides = MediaAdapterResolver.overrides(
-      choice.provider,
-      choice.spec.id,
-    );
-    final settings = {
-      if (caps.supportsTransparent) 'background': draft['background'],
-      ...body,
-      ...overrides.extra,
-      ...?extra,
-    };
-    if (caps.formats.isNotEmpty &&
-        settings.containsKey('generationConfig') &&
-        const MediaAdapterResolver().resolve(
-              choice.provider,
-              MediaMode.image,
-              modelId: choice.spec.id,
-            )
-            is GeminiImagesAdapter) {
-      final merged = <String, dynamic>{
-        if (caps.supportsTransparent)
-          'generationConfig': {
-            'imageConfig': {'background': draft['background']},
-          },
-      };
-      CustomRequestMerger.applyBody(merged, body);
-      CustomRequestMerger.applyBody(
-        merged,
-        overrides.requestExtra(extra ?? const {}),
-      );
-      settings['background'] = GeminiImagesAdapter.imageBackground(
-        merged['generationConfig'],
-      );
-    }
-    final choices = caps.formatsFor(
-      editing: caps.usesReferenceImages && hasReferences,
-      transparent: settings['background'] == 'transparent',
-    );
-    final format = draft['format'];
-    final selected = format is String && choices.contains(format)
-        ? format
-        : null;
-    settings.putIfAbsent('output_format', () => selected);
-    return (
-      choices: choices,
-      selected: selected,
-      output: OpenAiImagesAdapter.outputFormat(settings),
     );
   }
 
@@ -671,6 +607,28 @@ class MediaCreationController extends ChangeNotifier {
 
   void selectRatio(String value) => _updateOptions(ratio: value);
 
+  String? layersFor(String? topicId) {
+    final layers = draftFor(topicId).layers;
+    if (layers == null) return null;
+    final caps = model?.capabilities;
+    return caps != null &&
+            caps.supportsLayers &&
+            caps.layerCounts.contains(layers)
+        ? layers
+        : null;
+  }
+
+  void selectLayers(String? topicId, String? layers) {
+    _drafts[topicId] = draftFor(
+      topicId,
+    ).copyWith(layers: layers, clearLayers: layers == null);
+    notifyListeners();
+  }
+
+  int referenceLimitFor(String? topicId) => layersFor(topicId) != null
+      ? 1
+      : model?.capabilities.referenceLimits(parameters).max ?? 0;
+
   void selectCount(int value) {
     final count = value.clamp(1, MediaGenerationRunner.maxCount);
     final choice = model;
@@ -720,7 +678,7 @@ class MediaCreationController extends ChangeNotifier {
     if (field == 'background' &&
         value == 'transparent' &&
         const {'jpeg', 'svg', 'gif'}.contains(update['format'])) {
-      final choices = _resolveFormats(
+      final choices = resolveImageFormats(
         selected,
         update,
         hasReferences: false,
@@ -786,6 +744,98 @@ class MediaCreationController extends ChangeNotifier {
     topicId,
   ).references.where((ref) => ref.role == MediaReferenceRole.image).toList();
 
+  List<MediaReference> videoReferences(String? topicId) =>
+      draftFor(topicId).references.where((ref) => ref.isVideo).toList();
+
+  VideoReferenceError? videoReferenceError(String? topicId) {
+    if (mode != MediaMode.video || showsFrames(topicId)) return null;
+    final videos = videoReferences(topicId);
+    if (videos.isEmpty) return null;
+    final selected = model;
+    final limits = selected?.capabilities.videoReferences;
+    if (selected == null || limits == null) {
+      return VideoReferenceError.unsupported;
+    }
+    final target = (selected.provider.id, selected.provider.baseUrl);
+    if (videos.any(
+      (video) => video.isVideoLink && video.linkTarget != target,
+    )) {
+      return VideoReferenceError.differentProvider;
+    }
+    return limits.validate(videos, outputSeconds: durationFor(topicId));
+  }
+
+  void removeReference(String? topicId, MediaReference reference) {
+    final draft = draftFor(topicId);
+    _drafts[topicId] = draft.copyWith(
+      references: [...draft.references]..remove(reference),
+    );
+    notifyListeners();
+  }
+
+  /// Commit the selection as a group after probing local files. The user
+  /// can still switch models or change the draft while a picker is open.
+  Future<VideoReferenceError?> addReferenceVideos(
+    String? topicId,
+    List<String> paths,
+  ) async {
+    final selected = model;
+    final limits = selected?.capabilities.videoReferences;
+    if (mode != MediaMode.video ||
+        selected == null ||
+        limits == null ||
+        _deletingTopics.contains(topicId) ||
+        !_work.add(topicId)) {
+      return VideoReferenceError.unsupported;
+    }
+    notifyListeners();
+    try {
+      final draft = draftFor(topicId);
+      final existing = videoReferences(topicId);
+      final seen = existing.map((r) => r.path).toSet();
+      final added = <MediaReference>[];
+      for (final path in paths.where(seen.add)) {
+        if (existing.length + added.length >= limits.count) {
+          return VideoReferenceError.countOrDuration;
+        }
+        if (limits.acceptsLink(path)) {
+          added.add(
+            MediaReference(
+              path,
+              role: MediaReferenceRole.video,
+              linkTarget: (selected.provider.id, selected.provider.baseUrl),
+            ),
+          );
+        } else {
+          if (limits.localMaxMb == null) return VideoReferenceError.unsupported;
+          try {
+            added.add(await localVideoReference(path));
+          } catch (_) {
+            return VideoReferenceError.file;
+          }
+        }
+      }
+      if (_disposed ||
+          _deletingTopics.contains(topicId) ||
+          model?.key != selected.key ||
+          model?.provider.baseUrl != selected.provider.baseUrl ||
+          draftFor(topicId).videoFrames != draft.videoFrames ||
+          !listEquals(draftFor(topicId).references, draft.references)) {
+        return VideoReferenceError.unsupported;
+      }
+      final error = limits.validate([...existing, ...added]);
+      if (error != null) return error;
+      _drafts[topicId] = draftFor(topicId).copyWith(
+        videoFrames: false,
+        references: [...draft.references, ...added],
+      );
+      return null;
+    } finally {
+      _work.remove(topicId);
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   bool showsFrames(String? topicId) {
     final caps = model?.capabilities;
     return mode == MediaMode.video &&
@@ -796,13 +846,13 @@ class MediaCreationController extends ChangeNotifier {
 
   bool addsImagesAsFrames(String? topicId) =>
       mode == MediaMode.video &&
-      (model?.capabilities.usesReferenceImages != true || showsFrames(topicId));
+      (model?.capabilities.usesReferences != true || showsFrames(topicId));
 
   MediaReferenceRole? nextImageFrame(String? topicId) {
     if (!addsImagesAsFrames(topicId)) return null;
     final caps = model?.capabilities;
     if (caps != null &&
-        caps.usesReferenceImages &&
+        caps.usesReferences &&
         caps.frameRoles.contains(MediaReferenceRole.lastFrame) &&
         frame(topicId, MediaReferenceRole.firstFrame) != null &&
         frame(topicId, MediaReferenceRole.lastFrame) == null) {
@@ -838,6 +888,10 @@ class MediaCreationController extends ChangeNotifier {
   ) => [
     if (caps.usesReferenceImages && !showsFrames(topicId))
       ...imageReferences(topicId),
+    if (mode == MediaMode.video &&
+        caps.videoReferences != null &&
+        !showsFrames(topicId))
+      ...videoReferences(topicId),
     if (mode == MediaMode.video && showsFrames(topicId))
       for (final role in caps.frameRoles)
         if (frame(topicId, role) case final value?) value,
@@ -859,6 +913,7 @@ class MediaCreationController extends ChangeNotifier {
     if (selected == null ||
         caps == null ||
         submitting(topicId) ||
+        videoReferenceError(topicId) != null ||
         _deletingTopics.contains(topicId) ||
         ratiosFor(topicId).isEmpty ||
         extra == null ||
@@ -901,7 +956,7 @@ class MediaCreationController extends ChangeNotifier {
     final refs = _effectiveReferences(
       topicId,
       caps,
-    ).where((ref) => ref.role != MediaReferenceRole.platform);
+    ).where((ref) => ref.role != MediaReferenceRole.platform && !ref.isVideo);
     final inputs = _currentFalInputs(selected);
     if (inputs != null) {
       final n = inputs['num_images'];
@@ -935,6 +990,7 @@ class MediaCreationController extends ChangeNotifier {
     }
     if (mode == MediaMode.image ||
         caps.usesReferenceImages && !showsFrames(topicId)) {
+      if (layersFor(topicId) != null && refs.length != 1) return false;
       final limits = caps.referenceLimits(parameters);
       return refs.length >= limits.min && refs.length <= limits.max;
     }
@@ -967,7 +1023,7 @@ class MediaCreationController extends ChangeNotifier {
       setFrame(topicId, role, paths.first);
       return CreationReferenceResult.added;
     }
-    final limit = caps.referenceLimits(parameters).max;
+    final limit = referenceLimitFor(topicId);
     if (limit == 0) return CreationReferenceResult.unsupported;
     final existing = imageReferences(topicId);
     final seen = existing
@@ -1036,6 +1092,11 @@ class MediaCreationController extends ChangeNotifier {
     }
     final reusedDraft = const CreationDraft().copyWith(
       prompt: request.prompt,
+      layers: switch (request.parameters['layers']) {
+        final String count when selected?.capabilities.supportsLayers == true =>
+          count,
+        _ => null,
+      },
       references: references,
       platformImages: platformImages,
     );
@@ -1133,7 +1194,7 @@ class MediaCreationController extends ChangeNotifier {
     final extra = sameModel && previous['extra'] is Map<String, dynamic>
         ? previous['extra'] as Map<String, dynamic>
         : null;
-    final formats = _resolveFormats(
+    final formats = resolveImageFormats(
       choice,
       previous,
       hasReferences: editing,
@@ -1191,7 +1252,7 @@ class MediaCreationController extends ChangeNotifier {
     if (caps == null) return const [];
     return {
       for (final reference in _effectiveReferences(topicId, caps))
-        reference.path,
+        if (!reference.isVideo) reference.path,
     }.toList();
   }
 
@@ -1214,7 +1275,8 @@ class MediaCreationController extends ChangeNotifier {
     if (choice == null) return null;
     final caps = choice.capabilities;
     final text = draft.prompt.trim();
-    if (text.isEmpty && caps.requiresPrompt) return null;
+    final layers = layersFor(topicId);
+    if (text.isEmpty && caps.requiresPrompt && layers == null) return null;
     final prompt = text.isEmpty ? choice.spec.displayName : text;
     final options = parameters;
     final ratio = ratioFor(topicId);
@@ -1229,7 +1291,7 @@ class MediaCreationController extends ChangeNotifier {
               (options['negativePrompt'] as String).trim().isNotEmpty
           ? (options['negativePrompt'] as String).trim()
           : null,
-      count: count,
+      count: layers == null ? count : 1,
       aspectRatio: ratio,
       durationSec: durationFor(topicId),
       resolution: resolutionFor(topicId),
@@ -1241,9 +1303,15 @@ class MediaCreationController extends ChangeNotifier {
               : options['size'],
         if (caps.qualities.contains(options['quality']))
           'quality': options['quality'],
-        if (_formatsFor(topicId).selected case final format?) 'format': format,
-        if (caps.supportsTransparent && options['background'] is String)
-          'background': options['background'],
+        if (layers != null) ...{
+          'layers': layers,
+          'format': 'png',
+        } else ...{
+          if (_formatsFor(topicId).selected case final format?)
+            'format': format,
+          if (caps.supportsTransparent && options['background'] is String)
+            'background': options['background'],
+        },
         if (caps.supportsSeed && options['seed'] != null)
           'seed': int.parse(options['seed'].toString()),
         for (final field in platformOptionsFor(topicId))
@@ -1295,7 +1363,7 @@ class MediaCreationController extends ChangeNotifier {
         }
       }
       _submitted(id, ticket);
-      if (topicId == null && titleSource != null) {
+      if (naming) {
         unawaited(_nameTopic(id, prompt, promptTitle, titleSource));
       }
       return id;
@@ -1431,7 +1499,10 @@ class MediaCreationController extends ChangeNotifier {
     }
   }
 
-  Future<MediaGenerationTicket?> repeat(GenerationBatchRow row) async {
+  Future<MediaGenerationTicket?> repeat(
+    GenerationBatchRow row, {
+    List<String> videoLinks = const [],
+  }) async {
     final topicId = row.topicId;
     if (topicId == null ||
         row.status.isActive ||
@@ -1449,7 +1520,7 @@ class MediaCreationController extends ChangeNotifier {
       }
       final ticket = await runner.enqueue(
         provider: settings.getProviderConfig(row.providerId),
-        request: MediaRequest.fromBatch(current),
+        request: MediaRequest.fromBatch(current, videoLinks: videoLinks),
         topicId: topicId,
         source: current.source == GenerationSource.edit
             ? GenerationSource.edit
@@ -1522,7 +1593,10 @@ class MediaCreationController extends ChangeNotifier {
     return ticket;
   }
 
-  Future<void> retry(GenerationBatchRow batch) async {
+  Future<void> retry(
+    GenerationBatchRow batch, {
+    List<String> videoLinks = const [],
+  }) async {
     if (_deletingTopics.contains(batch.topicId) ||
         _deletingBatches.contains(batch.id)) {
       return;
@@ -1530,6 +1604,7 @@ class MediaCreationController extends ChangeNotifier {
     await runner.retry(
       batch.id,
       settings.getProviderConfig(batch.providerId),
+      videoLinks: videoLinks,
       canRetry: () =>
           !_deletingTopics.contains(batch.topicId) &&
           !_deletingBatches.contains(batch.id),
